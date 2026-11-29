@@ -79,7 +79,8 @@ def password_problem() -> str:
     """
     Why the API mustn't start with this password, or "" when it may.
     """
-    if len(FAKE_PASSWORD) < SHORTEST_PASSWORD or FAKE_PASSWORD.lower() in ("zeenote", "password", "changeme"):
+    # long but guessable ones too, such as "passwordpassword" or "zeenote-zeenote"
+    if len(FAKE_PASSWORD) < SHORTEST_PASSWORD or any(word in FAKE_PASSWORD.lower() for word in ("password", "zeenote", "changeme", "qwerty", "123456")):
         return f"Set ZEENOTE_PASSWORD in .env to a password of your own, {SHORTEST_PASSWORD} characters or more, before starting the API."
     return ""
 

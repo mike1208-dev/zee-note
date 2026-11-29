@@ -152,13 +152,11 @@ PREPOSITIONS = set("on in for of with at to by from via per see into about after
 
 def _without_status(task: str) -> str:
     """
-    Without the status at the end, which has its own place: "Fix login - merged", "Login page done". "Login page is not
-    done" and "Fixed crash when a PR is merged" stay: there the status is part of the sentence.
+    Without the status at the end, which has its own place: "Fix login - merged", "Fix login, done". Only after a comma or
+    a dash: with just a space it may be part of the title, as in "Show which PRs are merged", so the title stays whole.
     """
-    match = re.fullmatch(r"(?i)(.*?)(\s*[,–―-]\s*|\s+)(?:(?:is|was|are|were|still)\s+)*(?:done|merged|in review)\W*", task)
+    match = re.fullmatch(r"(?i)(.*?)\s*[,–―-]\s*(?:(?:is|was|are|were|still)\s+)*(?:done|merged|in review)\W*", task)
     if not match or re.search(r"(?i)(?:\b(?:not|never|no|almost|nearly|half|be|get|got|getting|to)|n['’]t)(?:\s+\w+)?$", match[1]):
-        return task
-    if not match[2].strip() and re.search(r"(?i)\b(?:when|after|before|once|until|if|unless|while|because|whether)\b", match[1]):
         return task
     return match[1]
 
@@ -475,14 +473,9 @@ def check_facts(draft: Draft, notes: str, day: date, first_section: str = "Yeste
         for ref in [ref for ref in item.refs if "://" not in ref and all(kinds.get(number) == {"issue"} for number in _numbers(ref))]:
             item.refs.remove(ref)
             item.status = item.status or item.ref_statuses.pop(ref, "")
-        # only the day the section already says: "Today: fix login", "Add validation today". "Today's summary shows wrong
-        # total" and "Review the numbers from yesterday" keep their words
-        item.task = re.sub(r"(?i)^(?:yesterday|today)(?:\s*[:–―-]\s*|\s+)(?=\w)", "", item.task)
-        item.task = re.sub(
-            r"(?i)(\w+)?(\s*[,(–―-]\s*|\s+)(?:yesterday|today)\)?$",
-            lambda match: match[0] if not match[2].strip() and (match[1] or "").lower() in PREPOSITIONS else match[1] or "",
-            item.task,
-        )
+        # only a day said apart from the title, which the section already says: "Today: fix login", "Fix login - yesterday".
+        # With just a space it may be part of the title, as in "Today page shows wrong date", so the title stays whole
+        item.task = re.sub(r"(?i)^(?:yesterday|today)\s*[:–―-]\s*(?=\w)|\s*(?:[,–―-]\s*|\()(?:yesterday|today)\)?$", "", item.task)
     for item in tasks:  # a PR that is only in the sentence
         for number in re.findall(r"(?i)(?<![A-Za-z])(?:pr|pull request)[\s-]*#?(\d+)", item.task):
             if not any(number in _numbers(ref) for ref in item.refs):

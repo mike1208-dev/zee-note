@@ -89,7 +89,10 @@ def test_an_answer_at_the_end_gives_the_status():
     assert check("In progress", [], "Practiced the project presentation", notes) == "ok"
 
 
-@pytest.mark.parametrize("notes", ["issue-12は未完了", "issue-12は完了していない", "issue 12 is incomplete", "PR 12 unmerged"])
+@pytest.mark.parametrize(
+    "notes",
+    ["issue-12は未完了", "issue-12は完了していない", "issue-12は完了できていない", "issue-12は完了はしていない", "issue-12は完了しておりません", "issue 12 is incomplete", "PR 12 unmerged"],
+)
 def test_a_status_said_not_to_be_reached_is_not_given(notes):
     assert check("Done", ["12"], "", notes) != "ok" and check("Merged", ["12"], "", notes) != "ok"
 

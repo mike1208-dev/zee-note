@@ -21,9 +21,10 @@ WORDS = {
 PR_STATUSES = {"Merged", "In review", "Draft", "Closed", "Open"}
 FINISHED = {"Merged", "Done"}
 NOT = r"\b(?:not|never|no|cannot|without)\b|n['’]t\b|\b(?:isnt|wasnt|havent|hasnt|didnt)\b"
-# In Japanese the "not" comes around the word: 未完了, 完了していない, 完了しませんでした
+# In Japanese the "not" comes around the word: 未完了, 完了していない, 完了できていない, 完了はしていない,
+# 完了しておりません, 完了しませんでした
 NOT_JAPANESE_BEFORE = re.compile(r"未$")
-NOT_JAPANESE_AFTER = re.compile(r"(?:し|して|され|されて|でき)?(?:い|て)?(?:ない|ません|なかった|ず)")
+NOT_JAPANESE_AFTER = re.compile(r"[はもがを]?(?:できて|されて|して|でき|され|し)?(?:おら|おり|い)?(?:ない|ません|なかった|ず|ぬ)")
 NOT_YET = r"\b(?:will|would|gonna|going to|to be|after|until|once|when|if|ask(?:ing)? for|ready for|almost|nearly|half|only|should|want to|need(?:s)? to)\b"
 # A later step that isn't done yet, such as "merged but not deployed", doesn't say that the work isn't finished
 LATER_STEPS = {"deployed", "shipped", "released", "passed", "pass", "verified"}

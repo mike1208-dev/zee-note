@@ -335,7 +335,7 @@ def test_a_blocker_is_not_a_plan_too():
         plans=[{"task": "Waiting for the design"}, {"task": "blocker: none"}, {"task": "Add validation today"}],
         blockers=["Blocker: waiting for the design"], no_blockers=False,
     )
-    assert [item.task for item in draft.plans] == ["Add validation"] and draft.blockers == ["waiting for the design"]
+    assert [item.task for item in draft.plans] == ["Add validation today"] and draft.blockers == ["waiting for the design"]
 
 
 def test_japanese_lines_that_are_not_translated_are_asked_about():
@@ -399,9 +399,9 @@ def test_no_blockers_needs_to_be_in_the_notes(notes, expected):
         ("Login page is not done", True, "Login page is not done"),
         ("Login page isn't done", True, "Login page isn't done"),
         ("Login page is not yet merged", True, "Login page is not yet merged"),
-        ("Login page is done", True, "Login page"),
+        ("Login page is done", True, "Login page is done"),  # only a space: it may be part of the title
         ("Login page, merged", True, "Login page"),
-        ("Dark mode still in review", True, "Dark mode"),
+        ("Dark mode, still in review", True, "Dark mode"),
         ("Get PR 12 merged", False, "Get PR 12 merged"),
         ("Get the booking page done", False, "Get the booking page done"),
         ("Fixed crash from issue-5", True, "Fixed crash from issue-5"),
@@ -901,7 +901,10 @@ def test_a_long_number_in_a_title_doesnt_freeze_the_writer():
 
 @pytest.mark.parametrize(
     "title",
-    ["Today's summary shows wrong total", "Review the numbers from yesterday", "Fixed crash when a PR is merged", "Login page is not done"],
+    [
+        "Today's summary shows wrong total", "Review the numbers from yesterday", "Fixed crash when a PR is merged", "Login page is not done",
+        "Today page shows wrong date", "Show which PRs are merged", "Added a button to mark tasks as done",
+    ],
 )
 def test_words_of_a_title_are_kept_when_they_belong_to_it(title):
     notes = f"yesterday: {title}. today: write tests"
@@ -909,11 +912,12 @@ def test_words_of_a_title_are_kept_when_they_belong_to_it(title):
     assert [item.task for item in draft.done][0].rstrip(".") == title
 
 
-@pytest.mark.parametrize(("title", "kept"), [("Today: fix the login page", "fix the login page"), ("Fix the login page - yesterday", "Fix the login page"), ("Fix the login page - merged", "Fix the login page"), ("Login page done", "Login page")])
+@pytest.mark.parametrize(("title", "kept"), [("Today: fix the login page", "fix the login page"), ("Fix the login page - yesterday", "Fix the login page"), ("Fix the login page - merged", "Fix the login page"), ("Fix the login page, done", "Fix the login page")])
 def test_a_day_or_status_said_apart_from_the_title_is_taken_out(title, kept):
     [task] = _tasks([{"task": title}], done=True)
     draft = extract(f"yesterday {title}", client=FakeClient({**ANSWER, "done": [{"task": title, "refs": []}], "plans": []}), day=date(2026, 11, 25))
-    assert kept.lower() in (draft.done + draft.plans)[0].task.lower() and "yesterday" not in (draft.done + draft.plans)[0].task.lower()
+    title = (draft.done + draft.plans)[0].task.lower()
+    assert kept.lower() in title and not any(word in title for word in ("yesterday", "merged", "done"))
 
 
 def test_a_pr_right_after_japanese_text_is_in_the_notes():
@@ -923,10 +927,21 @@ def test_a_pr_right_after_japanese_text_is_in_the_notes():
 
 @pytest.mark.parametrize(
     "notes",
-    ["DB_PASSWORD=Sup3rSecret1", "GROQ_API_KEY=gsk_" + "a" * 40, "the key gsk_" + "a" * 40, '{"password": "hunter22"}', "本番のpassword: hunter22", "ｐａｓｓｗｏｒｄ：ｈｕｎｔｅｒ２２"],
+    [
+        "DB_PASSWORD=Sup3rSecret1", "GROQ_API_KEY=gsk_" + "a" * 40, "the key gsk_" + "a" * 40, '{"password": "hunter22"}', "本番のpassword: hunter22",
+        "ｐａｓｓｗｏｒｄ：ｈｕｎｔｅｒ２２", "パスワード: hunter22", "パスワードはhunter22", "dbPassword=Sup3rSecret1", "clientSecret: abc123def456",
+        "postgres://app:Sup3rSecret1@db.local/app",
+    ],
 )
 def test_notes_with_a_key_or_password_never_go_to_the_ai(notes):
     client = FakeClient()
     with pytest.raises(WriterError, match="key or password"):
         extract("fixed the login page. " + notes, client=client, day=date(2026, 11, 25))
     assert not client.calls
+
+
+@pytest.mark.parametrize("notes", ["the docs say password: never share it", "the tests passed: 120/120", "token refresh: done", "fixed the db.local link https://example.com/a:b"])
+def test_usual_notes_about_passwords_or_links_still_go_to_the_ai(notes):
+    client = FakeClient()
+    extract("fixed the login page. " + notes, client=client, day=date(2026, 11, 25))
+    assert client.calls

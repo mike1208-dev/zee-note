@@ -388,7 +388,7 @@ def test_wrong_passwords_at_the_same_time_all_count(client):
     assert client.post("/api/login", json={"email": "mike@zeenote.ai", "password": db.FAKE_PASSWORD}).status_code == 429
 
 
-@pytest.mark.parametrize("password", ["", "zeenote", "short"])
+@pytest.mark.parametrize("password", ["", "zeenote", "short", "passwordpassword", "zeenote-zeenote"])
 def test_the_api_doesnt_start_without_a_password_of_its_own(tmp_path, monkeypatch, password):
     monkeypatch.setattr(db, "FAKE_PASSWORD", password)
     with pytest.raises(RuntimeError, match="ZEENOTE_PASSWORD"):

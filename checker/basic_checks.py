@@ -67,13 +67,21 @@ SECRET_PATTERNS = [
     ("GitHub token", re.compile(rf"{START}(?:gh[pousr]_[A-Za-z0-9]{{36,}}|github_pat_[A-Za-z0-9_]{{40,}})"), FAIL),
     ("Slack token", re.compile(rf"{START}xox[abprs]-[A-Za-z0-9-]{{10,}}"), FAIL),
     ("Private key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"), FAIL),
+    ("Password in a link", re.compile(r"(?i)[a-z][a-z0-9+.-]*://[^\s:/@]+:[^\s:/@]{3,}@"), FAIL),  # postgres://app:secret@db
     (
         "Password or key value",
-        # DB_PASSWORD=..., GROQ_API_KEY=..., "password": "...", password: ... The name may end a longer one, after _ or -
+        # password: ..., "password": "...", DB_PASSWORD=..., GROQ_API_KEY=..., dbPassword=..., clientSecret: ... The name
+        # can end a longer one: after _ or -, or as the capital word of a camelCase name
         re.compile(
-            r"(?i)(?<![a-z0-9])(?:[a-z0-9]+[_-])*(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?key|private[_-]?key|token|credentials?)"
+            r"(?:(?<![A-Za-z0-9])|(?<=[a-z0-9])(?=[A-Z]))"
+            r"(?i:password|passwd|pwd|secret|api[_-]?key|access[_-]?key|private[_-]?key|token|credentials?)"
             r"(?![a-z0-9])['\"]?\s*[:=]\s*['\"]?[^\s'\"]{6,}"
         ),
+        WARN,
+    ),
+    (
+        "Password or key value",
+        re.compile(r"(?:パスワード|パスコード|暗証番号|秘密鍵|シークレット|トークン|APIキー|アクセスキー)\s*(?:[:=]|は)\s*['\"「]?[^\s'\"」]{6,}"),
         WARN,
     ),
 ]
