@@ -930,7 +930,7 @@ def test_a_pr_right_after_japanese_text_is_in_the_notes():
     [
         "DB_PASSWORD=Sup3rSecret1", "GROQ_API_KEY=gsk_" + "a" * 40, "the key gsk_" + "a" * 40, '{"password": "hunter22"}', "本番のpassword: hunter22",
         "ｐａｓｓｗｏｒｄ：ｈｕｎｔｅｒ２２", "パスワード: hunter22", "パスワードはhunter22", "dbPassword=Sup3rSecret1", "clientSecret: abc123def456",
-        "postgres://app:Sup3rSecret1@db.local/app",
+        "postgres://app:Sup3rSecret1@db.local/app", "SECRET_KEY=abc123def456ghi", "secretKey: abc123def456", "redis://:Sup3rSecret1@db.local:6379",
     ],
 )
 def test_notes_with_a_key_or_password_never_go_to_the_ai(notes):
@@ -940,7 +940,13 @@ def test_notes_with_a_key_or_password_never_go_to_the_ai(notes):
     assert not client.calls
 
 
-@pytest.mark.parametrize("notes", ["the docs say password: never share it", "the tests passed: 120/120", "token refresh: done", "fixed the db.local link https://example.com/a:b"])
+@pytest.mark.parametrize(
+    "notes",
+    [
+        "the docs say password: never share it", "the tests passed: 120/120", "token refresh: done", "fixed the db.local link https://example.com/a:b",
+        "パスワードはリセットできるようになりました", "トークンは有効期限が切れていました", "パスワード: 再設定画面を修正しました",
+    ],
+)
 def test_usual_notes_about_passwords_or_links_still_go_to_the_ai(notes):
     client = FakeClient()
     extract("fixed the login page. " + notes, client=client, day=date(2026, 11, 25))

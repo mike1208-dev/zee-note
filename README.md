@@ -80,7 +80,8 @@ npm install
 ```
 
 In `.env`, put a Groq key after `GROQ_API_KEY=` (free key: https://console.groq.com/keys), a password of your own of 10
-characters or more after `ZEENOTE_PASSWORD=` (the API doesn't start without one), and a different one for the ZeeNote admin
+characters or more after `ZEENOTE_PASSWORD=`, without common words such as `password` or `123456` (the API doesn't
+start without one), and a different one for the ZeeNote admin
 after `ZEENOTE_ADMIN_PASSWORD=`. **Never commit `.env` or share a key.**
 
 Run the API and the web app, each in its own window:

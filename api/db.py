@@ -81,7 +81,7 @@ def password_problem() -> str:
     """
     # long but guessable ones too, such as "passwordpassword" or "zeenote-zeenote"
     if len(FAKE_PASSWORD) < SHORTEST_PASSWORD or any(word in FAKE_PASSWORD.lower() for word in ("password", "zeenote", "changeme", "qwerty", "123456")):
-        return f"Set ZEENOTE_PASSWORD in .env to a password of your own, {SHORTEST_PASSWORD} characters or more, before starting the API."
+        return f"Set ZEENOTE_PASSWORD in .env to a password of your own, {SHORTEST_PASSWORD} characters or more and without common words such as password or 123456, before starting the API."
     return ""
 
 

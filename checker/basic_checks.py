@@ -67,21 +67,26 @@ SECRET_PATTERNS = [
     ("GitHub token", re.compile(rf"{START}(?:gh[pousr]_[A-Za-z0-9]{{36,}}|github_pat_[A-Za-z0-9_]{{40,}})"), FAIL),
     ("Slack token", re.compile(rf"{START}xox[abprs]-[A-Za-z0-9-]{{10,}}"), FAIL),
     ("Private key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"), FAIL),
-    ("Password in a link", re.compile(r"(?i)[a-z][a-z0-9+.-]*://[^\s:/@]+:[^\s:/@]{3,}@"), FAIL),  # postgres://app:secret@db
+    ("Password in a link", re.compile(r"(?i)[a-z][a-z0-9+.-]*://[^\s:/@]*:[^\s:/@]{3,}@"), FAIL),  # postgres://app:secret@db, redis://:secret@db
     (
         "Password or key value",
-        # password: ..., "password": "...", DB_PASSWORD=..., GROQ_API_KEY=..., dbPassword=..., clientSecret: ... The name
+        # password: ..., "password": "...", DB_PASSWORD=..., GROQ_API_KEY=..., dbPassword=..., clientSecret: ..., SECRET_KEY=... The name
         # can end a longer one: after _ or -, or as the capital word of a camelCase name
         re.compile(
             r"(?:(?<![A-Za-z0-9])|(?<=[a-z0-9])(?=[A-Z]))"
-            r"(?i:password|passwd|pwd|secret|api[_-]?key|access[_-]?key|private[_-]?key|token|credentials?)"
+            r"(?i:password|passwd|pwd|secret[_-]?key|secret|api[_-]?key|access[_-]?key|private[_-]?key|token|credentials?)"
             r"(?![a-z0-9])['\"]?\s*[:=]\s*['\"]?[^\s'\"]{6,}"
         ),
         WARN,
     ),
     (
         "Password or key value",
-        re.compile(r"(?:パスワード|パスコード|暗証番号|秘密鍵|シークレット|トークン|APIキー|アクセスキー)\s*(?:[:=]|は)\s*['\"「]?[^\s'\"」]{6,}"),
+        # パスワード: hunter22, パスワードはhunter22. The value is ASCII, so a sentence such as パスワードはリセットできる... is
+        # not one, and after は it also has a digit or symbol
+        re.compile(
+            r"(?:パスワード|パスコード|暗証番号|秘密鍵|シークレット|トークン|APIキー|アクセスキー)\s*"
+            r"(?:[:=]\s*['\"「]?|は\s*['\"「]?(?=[A-Za-z]*[!#-&(-@\[-`{-~]))[!#-&(-~]{6,}"
+        ),
         WARN,
     ),
 ]
