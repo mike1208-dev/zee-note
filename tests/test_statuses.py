@@ -1,6 +1,6 @@
 import pytest
 
-from checker.statuses import by_number, check
+from checker.statuses import by_number, check, mentions
 
 
 @pytest.mark.parametrize(
@@ -87,3 +87,14 @@ def test_numbers_without_a_status_are_known_too():
 def test_an_answer_at_the_end_gives_the_status():
     notes = "practiced the project presentation\ntoday: add validation\nPracticed the project presentation: In progress"
     assert check("In progress", [], "Practiced the project presentation", notes) == "ok"
+
+
+@pytest.mark.parametrize("notes", ["issue-12は未完了", "issue-12は完了していない", "issue 12 is incomplete", "PR 12 unmerged"])
+def test_a_status_said_not_to_be_reached_is_not_given(notes):
+    assert check("Done", ["12"], "", notes) != "ok" and check("Merged", ["12"], "", notes) != "ok"
+
+
+def test_numbers_right_after_japanese_text_are_found():
+    found = {(item.number, item.kind) for item in mentions("昨日PR12をマージした、issue15も対応中")}
+    assert {("12", "pr"), ("15", "issue")} <= found
+    assert check("Merged", ["12"], "", "昨日PR12をマージした") == "ok"

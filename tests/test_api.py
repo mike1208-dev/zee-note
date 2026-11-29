@@ -19,6 +19,7 @@ DAY = date.today().isoformat()  # a report must be within a year of today
 
 @pytest.fixture
 def client(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "FAKE_PASSWORD", "shared-test-password")  # as with ZEENOTE_PASSWORD in .env
     monkeypatch.setattr(db, "ADMIN_PASSWORD", "admin-only-secret")  # as with ZEENOTE_ADMIN_PASSWORD in .env
     return TestClient(main.create_app(tmp_path / "test.db"))
 
@@ -126,7 +127,7 @@ def test_write_uses_and_keeps_my_settings(client, no_ai):
     assert client.get(f"/api/teams/{app_team}/settings", headers=mike).json()["reviewer"] == "Illia"  # each team has its own
     client.post("/api/reports/write", headers=mike, json={**body, "repo": "", "greeting": ""})
     kept = client.get(f"/api/teams/{web}/settings", headers=mike).json()
-    assert (kept["repo"], kept["greeting"]) == (db.DEFAULT_REPO, db.GREETING)  # an empty one gets its default back
+    assert (kept["repo"], kept["greeting"]) == ("", db.GREETING)  # no one else's repo is filled in; the greeting gets its default back
 
     wrong = client.post("/api/reports/write", headers=mike, json={**body, "repo": "github.com/acme"})
     assert wrong.status_code == 422 and "repo link" in wrong.json()["detail"]
@@ -363,9 +364,42 @@ def test_many_wrong_passwords_wait(client):
         assert client.post("/api/login", json={"email": "mike@zeenote.ai", "password": "guess"}).status_code == 401
     assert client.post("/api/login", json={"email": "mike@zeenote.ai", "password": db.FAKE_PASSWORD}).status_code == 429
     assert client.post("/api/login", json={"email": "dan@zeenote.ai", "password": db.FAKE_PASSWORD}).status_code == 200  # others aren't held
-    # someone guessing from another address doesn't keep Mike out
+    # without the Cloudflare tunnel, a made-up header doesn't start the count again
     other = client.post("/api/login", json={"email": "mike@zeenote.ai", "password": db.FAKE_PASSWORD}, headers={"cf-connecting-ip": "203.0.113.7"})
-    assert other.status_code == 200
+    assert other.status_code == 429
+
+
+def test_behind_cloudflare_someone_guessing_elsewhere_doesnt_keep_a_person_out(client, monkeypatch):
+    monkeypatch.setattr(main, "BEHIND_CLOUDFLARE", True)
+    monkeypatch.setattr(main, "LOCAL", {"testclient"})  # the tunnel's requests come from this computer
+    guesser = {"cf-connecting-ip": "198.51.100.9"}
+    for _ in range(main.MOST_TRIES):
+        client.post("/api/login", json={"email": "mike@zeenote.ai", "password": "guess"}, headers=guesser)
+    assert client.post("/api/login", json={"email": "mike@zeenote.ai", "password": db.FAKE_PASSWORD}, headers=guesser).status_code == 429
+    mike = {"cf-connecting-ip": "203.0.113.7"}
+    assert client.post("/api/login", json={"email": "mike@zeenote.ai", "password": db.FAKE_PASSWORD}, headers=mike).status_code == 200
+
+
+def test_wrong_passwords_at_the_same_time_all_count(client):
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda _: client.post("/api/login", json={"email": "mike@zeenote.ai", "password": "guess"}), range(main.MOST_TRIES)))
+    assert client.post("/api/login", json={"email": "mike@zeenote.ai", "password": db.FAKE_PASSWORD}).status_code == 429
+
+
+@pytest.mark.parametrize("password", ["", "zeenote", "short"])
+def test_the_api_doesnt_start_without_a_password_of_its_own(tmp_path, monkeypatch, password):
+    monkeypatch.setattr(db, "FAKE_PASSWORD", password)
+    with pytest.raises(RuntimeError, match="ZEENOTE_PASSWORD"):
+        with TestClient(main.create_app(tmp_path / "test.db")):
+            pass
+
+
+def test_new_settings_have_no_one_elses_repo_or_made_up_hours(client):
+    mike = sign_in(client, "mike")
+    settings = client.get(f"/api/teams/{team_id(client, mike, 'Cova Team')}/settings", headers=mike).json()
+    assert (settings["repo"], settings["done_hours"], settings["plan_hours"]) == ("", None, None)
 
 
 def test_a_sign_in_lasts_two_weeks(client):

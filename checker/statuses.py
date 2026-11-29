@@ -11,7 +11,7 @@ WORDS = {
     "Merged": r"\bmerged\b|マージ(?:済|した|しました|完了|されました)",
     "In review": r"\b(?:waiting for|awaiting|under|pending) (?:\w+ )?review\b|\breview\b|レビュー(?:中|待ち)",
     "In progress": r"\bin progress\b|\bwip\b|\bongoing\b|\bworking on\b|\binvestigating\b|\bunfinished\b|\bstarted\b|\bstill (?:on|doing|open)\b|\bci is running\b"
-    r"|\bnot (?:finished|done|complete)\b|\bnot merged\b|進行中|対応中|作業中",
+    r"|\bnot (?:finished|done|complete)\b|\bnot merged\b|\bincomplete\b|\bunmerged\b|進行中|対応中|作業中|未完了|未対応|未修正",
     "Draft": r"\bdraft\b|ドラフト",
     "Closed": r"\bclosed\b|クローズ",
     "Open": r"\b(?:re)?open(?:ed)?\b",
@@ -21,10 +21,14 @@ WORDS = {
 PR_STATUSES = {"Merged", "In review", "Draft", "Closed", "Open"}
 FINISHED = {"Merged", "Done"}
 NOT = r"\b(?:not|never|no|cannot|without)\b|n['’]t\b|\b(?:isnt|wasnt|havent|hasnt|didnt)\b"
+# In Japanese the "not" comes around the word: 未完了, 完了していない, 完了しませんでした
+NOT_JAPANESE_BEFORE = re.compile(r"未$")
+NOT_JAPANESE_AFTER = re.compile(r"(?:し|して|され|されて|でき)?(?:い|て)?(?:ない|ません|なかった|ず)")
 NOT_YET = r"\b(?:will|would|gonna|going to|to be|after|until|once|when|if|ask(?:ing)? for|ready for|almost|nearly|half|only|should|want to|need(?:s)? to)\b"
 # A later step that isn't done yet, such as "merged but not deployed", doesn't say that the work isn't finished
 LATER_STEPS = {"deployed", "shipped", "released", "passed", "pass", "verified"}
-PREFIX = r"(?:\b(?P<pr>prs?|pull requests?|mrs?)|\b(?P<issue>issues?|tickets?)|/(?P<link>pull|issues)/|#)"
+# Not \b: "昨日PR12" has no boundary between 日 and PR, as Japanese characters are word characters too
+PREFIX = r"(?:(?<![A-Za-z])(?P<pr>prs?|pull requests?|mrs?)|(?<![A-Za-z])(?P<issue>issues?|tickets?)|/(?P<link>pull|issues)/|#)"
 NUMBER = re.compile(rf"{PREFIX}[\s-]*#?\s*(?P<number>\d+)", re.IGNORECASE)
 # "PR 101, 102 and 103", and "PR 101 in review, 102 merged". Not "12 tests", hours, dates or parts of a longer number
 NOT_COUNTED = r"(?![\d.:/%]*\d|\s*(?:%|h\b|hrs?\b|hours?\b|min|days?\b|weeks?\b|times\b|of\b|tests?\b|comments?\b|files?\b|cases?\b|bugs?\b|users?\b|prs?\b|issues?\b|tasks?\b))"
@@ -86,7 +90,8 @@ def sentences(notes: str) -> list[str]:
 def _fix_typos(text: str) -> str:
     def fix(match):
         word = match[0].lower()
-        if word in NOT_TYPOS or re.search(r"(?:ly|ers?|ion|ing|s)$", word):
+        # "incomplete" and "unmerged" say the opposite of "completed" and "merged", so they're never fixed into them
+        if word in NOT_TYPOS or re.search(r"(?:ly|ers?|ion|ing|s)$", word) or re.match(r"(?:un|in|non)", word):
             return match[0]
         close = get_close_matches(word, TYPOS, n=1, cutoff=0.83)
         return close[0] if close else match[0]
@@ -102,7 +107,8 @@ def _find(text: str) -> list[tuple[int, str, bool]]:
     for status, pattern in WORDS.items():
         for match in re.finditer(pattern, text, re.IGNORECASE):
             before = " ".join(text[: match.start()].split()[-3:])
-            if re.search(NOT, before, re.IGNORECASE):
+            japanese_not = NOT_JAPANESE_BEFORE.search(text[: match.start()]) or NOT_JAPANESE_AFTER.match(text, match.end())
+            if re.search(NOT, before, re.IGNORECASE) or (japanese_not and re.search(r"[぀-ヿ一-鿿]", match[0])):
                 if match[0].lower() not in LATER_STEPS:
                     found.append((match.start(), status, True))
             elif not re.search(NOT_YET, before, re.IGNORECASE):

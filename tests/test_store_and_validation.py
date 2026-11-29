@@ -274,3 +274,26 @@ def test_ai_rules_are_asked_at_the_same_time_and_kept_in_order():
     results = run_checks("A short report", Style("t", "Test", rules), client=client)
     assert [result.rule_id for result in results] == [f"r{n}" for n in range(6)]
     assert [result.status for result in results][2] == FAIL and most[0] > 1
+
+
+@pytest.mark.parametrize("risky", [r"^((\w+)\s?)+$", r"((a+))+", r"(?:(x*)y?)*"])
+def test_a_repeat_inside_a_repeat_is_found_at_any_depth(risky):
+    from checker.basic_checks import risky_pattern
+
+    assert risky_pattern(risky)
+
+
+@pytest.mark.parametrize("fine", [r"\d{1,3}(\.\d{1,3}){3}", r"[A-Z]+-\d+", r"([(+*])+", r"(ab)+", r"\(\w+\)+"])
+def test_usual_patterns_are_fine(fine):
+    from checker.basic_checks import risky_pattern
+
+    assert not risky_pattern(fine)
+
+
+def test_a_slow_pattern_that_isnt_found_still_stops_in_time():
+    import time
+
+    rule = {"id": "slow", "check": "pattern", "pattern": r"^(a|aa)+$", "must": "not_match"}
+    start = time.monotonic()
+    result = pattern("a" * 60 + "b", rule)
+    assert result.status == SKIP and "too long" in result.message and time.monotonic() - start < 5

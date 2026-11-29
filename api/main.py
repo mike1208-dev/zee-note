@@ -6,13 +6,14 @@ Run it with:  uvicorn api.main:app --reload
 """
 
 import json
+import os
 import re
 import secrets
 import sqlite3
 import threading
 import time
 from collections import defaultdict
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict
 from datetime import date, timedelta
 from pathlib import Path
@@ -36,6 +37,9 @@ from views.points import points_to_check, split_point  # noqa: E402
 REPO = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+")
 SESSION_DAYS = 14  # a sign-in lasts this long
 MOST_TRIES, LOCK_SECONDS = 10, 15 * 60  # wrong passwords for one email before it waits
+# Only behind a Cloudflare tunnel does Cloudflare's header name the person; without it anyone could send the header
+BEHIND_CLOUDFLARE = os.getenv("ZEENOTE_BEHIND_CLOUDFLARE", "").lower() in ("1", "true", "yes")
+LOCAL = {"127.0.0.1", "::1"}
 
 
 def markup(text: str) -> dict:
@@ -236,9 +240,17 @@ SAMPLE_DRAFT = Draft(
 )
 
 
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # without a password of its own, anyone with the link could sign in as the sample owner: the API doesn't start
+    if problem := db.password_problem():
+        raise RuntimeError(problem)
+    yield
+
+
 def create_app(db_path: Path = db.DB_PATH) -> FastAPI:
     db.setup(db_path)
-    app = FastAPI(title="ZeeNote API")
+    app = FastAPI(title="ZeeNote API", lifespan=lifespan)
     app.state.db_path = db_path
 
     def database(request: Request):
@@ -329,8 +341,11 @@ def create_app(db_path: Path = db.DB_PATH) -> FastAPI:
     @app.post("/api/login")
     def login(body: Login, request: Request, conn: sqlite3.Connection = Database):
         email = body.email.strip().lower()
-        # behind the Cloudflare link everyone comes from this computer, so Cloudflare's own header names the person
-        where = request.headers.get("cf-connecting-ip") or (request.client.host if request.client else "")
+        where = request.client.host if request.client else ""
+        # behind the Cloudflare tunnel everyone comes from this computer, so Cloudflare's own header names the person.
+        # Only then: otherwise a new made-up header would start the count again
+        if BEHIND_CLOUDFLARE and where in LOCAL:
+            where = request.headers.get("cf-connecting-ip") or where
         key, now = (email, where), time.monotonic()
         with failures_lock:
             recent = [moment for moment in failures.get(key, []) if now - moment < LOCK_SECONDS]
@@ -342,8 +357,8 @@ def create_app(db_path: Path = db.DB_PATH) -> FastAPI:
             raise HTTPException(401, "The ZeeNote admin signs in only with its own password, set as ZEENOTE_ADMIN_PASSWORD in .env.")
         if not user or not secrets.compare_digest(body.password.encode(), password.encode()):
             if user:
-                with failures_lock:
-                    failures[key] = [*recent, now]
+                with failures_lock:  # counted from what is there now, so wrong tries at the same time all count
+                    failures[key] = [moment for moment in failures.get(key, []) if now - moment < LOCK_SECONDS] + [now]
                     if len(failures) > 10_000:  # forget the old ones
                         for old in [k for k, moments in failures.items() if now - moments[-1] >= LOCK_SECONDS]:
                             del failures[old]
@@ -569,7 +584,7 @@ def create_app(db_path: Path = db.DB_PATH) -> FastAPI:
         row = conn.execute("select data from settings where email = ? and team_id = ?", (user["email"], team_id)).fetchone()
         if row:  # every field is needed now, so one left empty before gets its default
             saved = json.loads(row["data"])
-            return {**saved, **{key: value for key, value in db.default_settings().items() if key in ("repo", "greeting") and not saved.get(key)}}
+            return {**saved, "greeting": saved.get("greeting") or GREETING}
         manager = conn.execute(
             "select name from members join users using (email) where team_id = ? and role = 'Manager' and email != ? order by name", (team_id, user["email"])
         ).fetchone()

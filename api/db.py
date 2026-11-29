@@ -14,8 +14,10 @@ from checker.store import YamlStore
 from checker.writer import GREETING, Layout
 
 DB_PATH = Path(os.getenv("ZEENOTE_DB", Path(__file__).resolve().parent.parent / "data" / "zeenote.db"))
-# The first version has no real sign-in: every sample account uses this password. Set your own in .env before sharing the app
-FAKE_PASSWORD = os.getenv("ZEENOTE_PASSWORD") or "zeenote"
+# The first version has no real sign-in: every account uses this password, from .env. There is no default, because the
+# README lists the sample emails: the API doesn't start without one (see password_problem)
+FAKE_PASSWORD = os.getenv("ZEENOTE_PASSWORD") or ""
+SHORTEST_PASSWORD = 10
 # The ZeeNote admin sees every company, so not with the password every company's people share: with this one only
 ADMIN_PASSWORD = os.getenv("ZEENOTE_ADMIN_PASSWORD") or ""
 
@@ -73,6 +75,15 @@ COMPANIES = {
 }
 
 
+def password_problem() -> str:
+    """
+    Why the API mustn't start with this password, or "" when it may.
+    """
+    if len(FAKE_PASSWORD) < SHORTEST_PASSWORD or FAKE_PASSWORD.lower() in ("zeenote", "password", "changeme"):
+        return f"Set ZEENOTE_PASSWORD in .env to a password of your own, {SHORTEST_PASSWORD} characters or more, before starting the API."
+    return ""
+
+
 def default_template() -> dict:
     """
     What a new team starts with: the built-in daily report rules, all turned on, and the usual format.
@@ -80,14 +91,12 @@ def default_template() -> dict:
     return {"rules": [{**rule, "enabled": True} for rule in YamlStore().list_styles()["daily_report"].rules], "layout": asdict(Layout())}
 
 
-DEFAULT_REPO = "https://github.com/mike1208-dev/zee-note"
-
-
 def default_settings(reviewer: str = "") -> dict:
     """
     A person's first report settings for a team. They change them on Write report, and the next report starts from those.
+    The repo and hours start empty: each person's own repo, and only the hours they worked, never ones made up for them.
     """
-    return {"reviewer": reviewer, "first_section": "Yesterday", "done_hours": 8.0, "plan_hours": 8.0, "repo": DEFAULT_REPO, "greeting": GREETING}
+    return {"reviewer": reviewer, "first_section": "Yesterday", "done_hours": None, "plan_hours": None, "repo": "", "greeting": GREETING}
 
 
 def connect(path: Path = DB_PATH) -> sqlite3.Connection:

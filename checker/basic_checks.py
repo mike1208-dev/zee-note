@@ -4,29 +4,76 @@ Each check takes (text, rule) and returns a CheckResult. Register new ones in CH
 """
 
 import re
+import unicodedata
+
+import regex
 
 from checker.result import FAIL, PASS, SKIP, WARN, CheckResult
 
-# A pattern with a repeated group that repeats inside, such as (a+)+ or (\w+\s?)+, can take minutes on one line and
-# freeze the whole app, so it's refused when saved and never run. A fixed count, as in (\.\d{1,3}){3}, is fine
-NESTED = re.compile(r"\((?:[^()\\]|\\.)*[+*}](?:[^()\\]|\\.)*\)(?:[+*]|\{\d+,\d*\})")
 LONGEST_PATTERN = 200
+# A manager's pattern runs with a time limit, so one that takes too long on a line, such as (a+)+, can't freeze the app
+PATTERN_SECONDS = 0.5
+UNBOUNDED = re.compile(r"[+*]|\{\d*,\}")
 
 
 def risky_pattern(pattern: str) -> bool:
-    return len(pattern) > LONGEST_PATTERN or bool(NESTED.search(pattern))
+    """
+    Whether a repeated group has a repeat inside, at any depth: (a+)+, ((a+))+ and ^((\\w+)\\s?)+$ are, but a fixed
+    count as in (\\.\\d{1,3}){3} isn't. Such a pattern is refused when it's saved; the time limit catches the rest.
+    """
+    if len(pattern) > LONGEST_PATTERN:
+        return True
+    opened, position = [], 0  # for each open group: whether a repeat is inside it so far
+    while position < len(pattern):
+        char = pattern[position]
+        if char == "\\":
+            position += 2
+            continue
+        if char == "[":  # a character class: its brackets and signs are only characters
+            end = re.match(r"\[\^?\]?(?:\\.|[^\]\\])*\]", pattern[position:])
+            position += end.end() if end else 1
+            continue
+        if char == "(":
+            opened.append(False)
+        elif char == ")" and opened:
+            inside = opened.pop()
+            repeated = UNBOUNDED.match(pattern, position + 1)
+            if inside and repeated:
+                return True
+            if opened:
+                opened[-1] = opened[-1] or inside or bool(repeated)
+        elif opened and UNBOUNDED.match(pattern, position):
+            opened[-1] = True
+        position += 1
+    return False
 
+
+def pattern_search(compiled, text: str):
+    """
+    The first match, or None. TimeoutError when it takes longer than PATTERN_SECONDS.
+    """
+    return compiled.search(text, timeout=PATTERN_SECONDS)
+
+
+# Not \b: in Python a Japanese character is a word character, so "本番のpassword" has no boundary before "password"
+START = r"(?<![A-Za-z0-9])"
 # (name, pattern, status). Known token formats are a FAIL; "password: ..." style lines are only a WARN
 SECRET_PATTERNS = [
-    ("OpenAI key", re.compile(r"\bsk-[A-Za-z0-9_-]{20,}"), FAIL),
-    ("AWS access key", re.compile(r"\bAKIA[0-9A-Z]{16}\b"), FAIL),
-    ("Google API key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"), FAIL),
-    ("GitHub token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{36,}\b"), FAIL),
-    ("Slack token", re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}"), FAIL),
+    ("OpenAI or Anthropic key", re.compile(rf"{START}sk-[A-Za-z0-9_-]{{20,}}"), FAIL),
+    ("Groq key", re.compile(rf"{START}gsk_[A-Za-z0-9]{{20,}}"), FAIL),
+    ("Hugging Face token", re.compile(rf"{START}hf_[A-Za-z0-9]{{30,}}"), FAIL),
+    ("AWS access key", re.compile(rf"{START}AKIA[0-9A-Z]{{16}}(?![A-Za-z0-9])"), FAIL),
+    ("Google API key", re.compile(rf"{START}AIza[0-9A-Za-z_-]{{35}}"), FAIL),
+    ("GitHub token", re.compile(rf"{START}(?:gh[pousr]_[A-Za-z0-9]{{36,}}|github_pat_[A-Za-z0-9_]{{40,}})"), FAIL),
+    ("Slack token", re.compile(rf"{START}xox[abprs]-[A-Za-z0-9-]{{10,}}"), FAIL),
     ("Private key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"), FAIL),
     (
         "Password or key value",
-        re.compile(r"(?i)\b(password|passwd|pwd|secret|api[_-]?key|token)\b\s*[:=]\s*['\"]?[^\s'\"]{6,}"),
+        # DB_PASSWORD=..., GROQ_API_KEY=..., "password": "...", password: ... The name may end a longer one, after _ or -
+        re.compile(
+            r"(?i)(?<![a-z0-9])(?:[a-z0-9]+[_-])*(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?key|private[_-]?key|token|credentials?)"
+            r"(?![a-z0-9])['\"]?\s*[:=]\s*['\"]?[^\s'\"]{6,}"
+        ),
         WARN,
     ),
 ]
@@ -157,7 +204,8 @@ def required_sections(text: str, rule: dict) -> CheckResult:
 
 def no_secrets(text: str, rule: dict) -> CheckResult:
     hits = []
-    for number, line in enumerate(text.splitlines(), start=1):
+    # full-width letters and signs, as a Japanese keyboard types them (ｐａｓｓｗｏｒｄ：), become the usual ones first
+    for number, line in enumerate(unicodedata.normalize("NFKC", text).splitlines(), start=1):
         for name, pattern, status in SECRET_PATTERNS:
             if pattern.search(line):
                 hits.append((number, name, status))
@@ -238,15 +286,19 @@ def pattern(text: str, rule: dict) -> CheckResult:
     """
     if risky_pattern(rule.get("pattern", "")):
         return CheckResult.from_rule(rule, SKIP, message="This pattern could take too long to check. Ask a manager to simplify it.")
-    regex = re.compile(rule.get("pattern", ""), re.MULTILINE)
+    compiled = regex.compile(rule.get("pattern", ""), regex.MULTILINE | regex.VERSION0)
     label = rule.get("label") or f"text matching {rule.get('pattern')}"
-    if rule.get("must", "match") == "not_match":
-        lines = [number for number, line in enumerate(text.splitlines(), start=1) if regex.search(line)]
-        if lines:
-            where = ", ".join(f"line {n}" for n in lines[:5])
-            return CheckResult.from_rule(rule, FAIL, where=where, message=f"Found {label}. Remove it.")
-        return CheckResult.from_rule(rule, PASS)
-    if regex.search(text):
+    try:
+        if rule.get("must", "match") == "not_match":
+            lines = [number for number, line in enumerate(text.splitlines(), start=1) if pattern_search(compiled, line)]
+            if lines:
+                where = ", ".join(f"line {n}" for n in lines[:5])
+                return CheckResult.from_rule(rule, FAIL, where=where, message=f"Found {label}. Remove it.")
+            return CheckResult.from_rule(rule, PASS)
+        found = pattern_search(compiled, text)
+    except TimeoutError:
+        return CheckResult.from_rule(rule, SKIP, message="This pattern took too long to check. Ask a manager to simplify it.")
+    if found:
         return CheckResult.from_rule(rule, PASS)
     return CheckResult.from_rule(rule, FAIL, message=f"No {label} found. Add one.")
 

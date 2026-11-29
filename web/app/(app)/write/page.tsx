@@ -45,7 +45,18 @@ function withEarlierRules(result: Written, earlier: Written): Written {
   const run = rules.filter((rule) => rule.status !== "SKIP");
   const notRun = rules.length - run.length;
   const summary = (run.length ? `${run.filter((rule) => rule.status === "PASS").length} of ${run.length} rules passed` : "No rules checked") + (notRun ? `, ${notRun} not checked` : "");
-  return { ...result, rules, summary };
+  // A failed AI rule that the answers didn't solve stays open, so it isn't shown as answered
+  const points = [...result.points];
+  const asks = [...result.asks];
+  for (const rule of rules) {
+    const skipped = result.rules.find((other) => other.id === rule.id)?.status === "SKIP";
+    const at = earlier.points.findIndex((point) => point.startsWith(`${rule.title}:`));
+    if (skipped && rule.status !== "PASS" && rule.status !== "SKIP" && at >= 0 && !points.includes(earlier.points[at])) {
+      points.push(earlier.points[at]);
+      asks.push(earlier.asks[at]);
+    }
+  }
+  return { ...result, rules, summary, points, asks };
 }
 
 export default function WritePage() {

@@ -4,6 +4,8 @@ Checks that a style is safe to save: rules edited in the app must not break the 
 
 import re
 
+import regex
+
 from checker.basic_checks import CHECKS, LONGEST_PATTERN, risky_pattern
 from checker.styles import Style
 
@@ -72,7 +74,8 @@ def _option_problems(rule: dict) -> list[str]:
     if check == "pattern" and _is_text(rule.get("pattern")):
         try:
             re.compile(rule["pattern"])
-        except re.error as e:
+            regex.compile(rule["pattern"], regex.VERSION0)  # the engine it runs with
+        except (re.error, regex.error) as e:
             problems.append(f"the pattern is not a valid regular expression ({e}).")
         else:
             if risky_pattern(rule["pattern"]):
