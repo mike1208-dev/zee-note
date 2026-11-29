@@ -6,6 +6,7 @@ version, so nothing needs to be set up. The sample company is added the first ti
 import json
 import os
 import sqlite3
+from contextlib import closing
 from dataclasses import asdict
 from pathlib import Path
 
@@ -15,7 +16,8 @@ from checker.writer import GREETING, Layout
 DB_PATH = Path(os.getenv("ZEENOTE_DB", Path(__file__).resolve().parent.parent / "data" / "zeenote.db"))
 # The first version has no real sign-in: every sample account uses this password. Set your own in .env before sharing the app
 FAKE_PASSWORD = os.getenv("ZEENOTE_PASSWORD") or "zeenote"
-PASSWORD_SET = bool(os.getenv("ZEENOTE_PASSWORD"))  # the ZeeNote admin signs in only then
+# The ZeeNote admin sees every company, so not with the password every company's people share: with this one only
+ADMIN_PASSWORD = os.getenv("ZEENOTE_ADMIN_PASSWORD") or ""
 
 SCHEMA = """
 -- every company that uses ZeeNote. Its people and teams see nothing of the other companies
@@ -23,7 +25,7 @@ create table if not exists companies (id integer primary key, name text not null
 -- owner: the company's owner. admin: ZeeNote's own staff, in no company, who see numbers but never a company's reports
 create table if not exists users (
     email text primary key, name text not null, company_id integer references companies(id),
-    owner integer not null default 0, admin integer not null default 0
+    owner integer not null default 0, admin integer not null default 0, signed_in_at text
 );
 create table if not exists teams (id integer primary key, company_id integer not null references companies(id), name text not null, unique (company_id, name));
 create table if not exists members (
@@ -97,7 +99,7 @@ def connect(path: Path = DB_PATH) -> sqlite3.Connection:
 
 
 def setup(path: Path = DB_PATH) -> None:
-    with connect(path) as db:
+    with closing(connect(path)) as db, db:  # committed, then closed, so the file isn't kept open
         columns = {row[1] for row in db.execute("pragma table_info(users)")}
         if columns and "company_id" not in columns:
             # the first versions, with one sample company and nothing real: start again. Not by the version number, which a
@@ -105,6 +107,8 @@ def setup(path: Path = DB_PATH) -> None:
             names = ("sessions", "reports", "settings", "templates", "members", "teams", "users", "company", "companies")
             db.executescript("".join(f"drop table if exists {name};" for name in names))
         db.executescript(SCHEMA)
+        if "signed_in_at" not in {row[1] for row in db.execute("pragma table_info(users)")}:
+            db.execute("alter table users add column signed_in_at text")  # when they last signed in; null for never
         db.execute(f"pragma user_version = {KEPT_FROM}")
         # names that differ only in capitals are the same name
         db.execute("create unique index if not exists company_names on companies (name collate nocase)")

@@ -38,7 +38,7 @@ Answer only with JSON in this format:
 
 
 def draft_style(text: str, model: str = llm_checks.DEFAULT_MODEL, client=None) -> Style:
-    client = client or llm_checks.default_client()
+    client = client or llm_checks.default_client(model)
     response = client.chat.completions.create(
         model=model,
         messages=[{"role": "user", "content": PROMPT.format(text=text[:MAX_CHARS])}],

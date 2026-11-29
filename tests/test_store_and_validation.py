@@ -241,3 +241,36 @@ def test_after_the_ai_limit_the_other_ai_rules_dont_ask_again():
     rules = [{"id": f"r{n}", "check": "llm", "question": "Is it fine?"} for n in range(4)]
     results = run_checks("Some report", Style("t", "Test", rules), client=client)
     assert Limited.calls == 1 and all(result.status == SKIP and "limit" in result.message for result in results)
+
+
+def test_a_key_never_goes_to_the_ai_even_without_the_secrets_rule():
+    asked = []
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **kwargs: asked.append(kwargs))))
+    rules = [{"id": "q", "check": "llm", "question": "Is it fine?"}]  # no no_secrets rule
+    [result] = run_checks("token: ghp_" + "a" * 36, Style("t", "Test", rules), client=client)
+    assert result.status == SKIP and "secret" in result.message and not asked
+
+
+def test_ai_rules_are_asked_at_the_same_time_and_kept_in_order():
+    import threading
+    import time
+
+    running, most = [0], [0]
+    lock = threading.Lock()
+
+    def create(**kwargs):
+        with lock:
+            running[0] += 1
+            most[0] = max(most[0], running[0])
+        time.sleep(0.05)
+        with lock:
+            running[0] -= 1
+        question = kwargs["messages"][0]["content"]
+        verdict = "pass" if "Rule 2" not in question else "fail"
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps({"verdict": verdict, "reason": "r", "quote": ""})))])
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    rules = [{"id": f"r{n}", "check": "llm", "question": f"Rule {n}?"} for n in range(6)]
+    results = run_checks("A short report", Style("t", "Test", rules), client=client)
+    assert [result.rule_id for result in results] == [f"r{n}" for n in range(6)]
+    assert [result.status for result in results][2] == FAIL and most[0] > 1

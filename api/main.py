@@ -9,6 +9,7 @@ import json
 import re
 import secrets
 import sqlite3
+import threading
 import time
 from collections import defaultdict
 from contextlib import contextmanager
@@ -316,26 +317,41 @@ def create_app(db_path: Path = db.DB_PATH) -> FastAPI:
             "points": points,
             "asks": [split_point(point) for point in points],  # each item of a question, to answer on its own
             "rules": [{"id": result.rule_id, "title": result.title, "status": result.status} for result in results],
-            "summary": f"{count(results, PASS)} of {len(results) - not_checked} rules passed" + (f", {not_checked} not checked" if not_checked else ""),
+            "summary": (f"{count(results, PASS)} of {len(results) - not_checked} rules passed" if len(results) > not_checked else "No rules checked")
+            + (f", {not_checked} not checked" if not_checked else ""),
         }
 
-    failures: dict[str, list[float]] = defaultdict(list)  # wrong passwords by email, in this run of the API
+    # Wrong passwords in this run of the API, by email and the address they come from: someone guessing elsewhere can't
+    # keep a person out. Only for people who exist, so made-up emails don't fill memory
+    failures: dict[tuple[str, str], list[float]] = defaultdict(list)
+    failures_lock = threading.Lock()
 
     @app.post("/api/login")
-    def login(body: Login, conn: sqlite3.Connection = Database):
+    def login(body: Login, request: Request, conn: sqlite3.Connection = Database):
         email = body.email.strip().lower()
-        now = time.monotonic()
-        recent = failures[email] = [moment for moment in failures[email] if now - moment < LOCK_SECONDS]
-        if len(recent) >= MOST_TRIES:
-            raise HTTPException(429, "Too many wrong passwords. Wait 15 minutes and try again.")
+        # behind the Cloudflare link everyone comes from this computer, so Cloudflare's own header names the person
+        where = request.headers.get("cf-connecting-ip") or (request.client.host if request.client else "")
+        key, now = (email, where), time.monotonic()
+        with failures_lock:
+            recent = [moment for moment in failures.get(key, []) if now - moment < LOCK_SECONDS]
+            if len(recent) >= MOST_TRIES:
+                raise HTTPException(429, "Too many wrong passwords. Wait 15 minutes and try again.")
         user = conn.execute("select * from users where email = ?", (email,)).fetchone()
-        if not user or not secrets.compare_digest(body.password.encode(), db.FAKE_PASSWORD.encode()):
-            recent.append(now)
+        password = db.ADMIN_PASSWORD if user and user["admin"] else db.FAKE_PASSWORD
+        if user and user["admin"] and (not password or password == db.FAKE_PASSWORD):
+            raise HTTPException(401, "The ZeeNote admin signs in only with its own password, set as ZEENOTE_ADMIN_PASSWORD in .env.")
+        if not user or not secrets.compare_digest(body.password.encode(), password.encode()):
+            if user:
+                with failures_lock:
+                    failures[key] = [*recent, now]
+                    if len(failures) > 10_000:  # forget the old ones
+                        for old in [k for k, moments in failures.items() if now - moments[-1] >= LOCK_SECONDS]:
+                            del failures[old]
             raise HTTPException(401, "Wrong email or password.")
-        failures.pop(email, None)
+        with failures_lock:
+            failures.pop(key, None)
         conn.execute("delete from sessions where created_at <= datetime('now', ?)", (f"-{SESSION_DAYS} days",))  # old sign-ins
-        if user["admin"] and not db.PASSWORD_SET:
-            raise HTTPException(401, "The ZeeNote admin signs in only with a password set as ZEENOTE_PASSWORD in .env.")
+        conn.execute("update users set signed_in_at = datetime('now') where email = ?", (email,))
         token = secrets.token_urlsafe(32)
         conn.execute("insert into sessions (token, email) values (?, ?)", (token, user["email"]))
         return {"token": token}
@@ -450,9 +466,9 @@ def create_app(db_path: Path = db.DB_PATH) -> FastAPI:
         if conn.execute("select 1 from companies where name = ? collate nocase", (body.name,)).fetchone():
             raise HTTPException(422, name_taken)
         taken_by = conn.execute("select * from users where email = ?", (body.owner_email,)).fetchone()
-        if taken_by and (taken_by["owner"] or taken_by["admin"] or conn.execute("select 1 from reports where email = ?", (body.owner_email,)).fetchone()):
+        if taken_by and (taken_by["owner"] or taken_by["admin"] or taken_by["signed_in_at"]):
             raise HTTPException(422, email_taken)
-        if taken_by:  # added to a team by another company's owner, but never used: the address goes to its real owner
+        if taken_by:  # added to a team by another company's owner, but never signed in: the address goes to its real owner
             for table in ("members", "settings", "sessions", "users"):
                 conn.execute(f"delete from {table} where email = ?", (body.owner_email,))
         with unique(name_taken):
@@ -469,7 +485,7 @@ def create_app(db_path: Path = db.DB_PATH) -> FastAPI:
         if repo and not REPO.fullmatch(repo):
             raise HTTPException(422, "Write a repo link such as https://github.com/acme/app, or leave it empty.")
         mine = {"reviewer": reviewer, "first_section": body.first_section, "done_hours": body.done_hours, "plan_hours": body.plan_hours, "repo": repo, "greeting": body.greeting}
-        settings = Settings(body.day, reviewer, body.first_section, body.done_hours, body.plan_hours, repo, body.greeting)
+        settings = Settings(body.day, reviewer, body.first_section, body.done_hours, body.plan_hours, repo, body.greeting or GREETING)
         notes = "\n".join([body.notes.rstrip(), *[answer.strip() for answer in body.answers if answer.strip()]])
         try:
             draft = extract(notes, day=body.day, first_section=body.first_section)
@@ -567,14 +583,18 @@ def create_app(db_path: Path = db.DB_PATH) -> FastAPI:
         row = conn.execute("select updated_at, updated_by from templates where team_id = ?", (team_id,)).fetchone()
         return {**template(conn, team_id), "can_edit": role in ("Owner", "Manager"), "updated_at": row["updated_at"], "updated_by": row["updated_by"]}
 
-    def save_template(conn, user, team_id: int, data: dict) -> dict:
+    def may_edit(conn, user, team_id: int) -> None:
         if team_role(conn, user, team_id) not in ("Owner", "Manager"):
             raise HTTPException(403, "Only the team's managers and the owner can change the template.")
+
+    def save_template(conn, user, team_id: int, data: dict) -> dict:
+        may_edit(conn, user, team_id)
         conn.execute("update templates set data = ?, updated_at = datetime('now'), updated_by = ? where team_id = ?", (json.dumps(data), user["name"], team_id))
         return get_template(team_id, user, conn)
 
     @app.put("/api/teams/{team_id}/template")
     def put_template(team_id: int, body: TemplateIn, user=Depends(signed_in), conn: sqlite3.Connection = Database):
+        may_edit(conn, user, team_id)  # first: another company's team doesn't exist, whatever was sent
         data = body.model_dump()
         ids = {rule["id"] for rule in data["rules"]}
         for rule in data["rules"]:

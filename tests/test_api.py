@@ -19,13 +19,14 @@ DAY = date.today().isoformat()  # a report must be within a year of today
 
 @pytest.fixture
 def client(tmp_path, monkeypatch):
-    monkeypatch.setattr(db, "PASSWORD_SET", True)  # as with a password in .env
+    monkeypatch.setattr(db, "ADMIN_PASSWORD", "admin-only-secret")  # as with ZEENOTE_ADMIN_PASSWORD in .env
     return TestClient(main.create_app(tmp_path / "test.db"))
 
 
 def sign_in(client, who: str) -> dict:
     email = dict(db.USERS)[who.capitalize()][0] if who.capitalize() in db.USERS else f"{who}@zeenote.ai"
-    token = client.post("/api/login", json={"email": email, "password": db.FAKE_PASSWORD}).json()["token"]
+    password = db.ADMIN_PASSWORD if who == "admin" else db.FAKE_PASSWORD
+    token = client.post("/api/login", json={"email": email, "password": password}).json()["token"]
     return {"Authorization": f"Bearer {token}"}
 
 
@@ -330,9 +331,12 @@ def test_a_name_taken_at_the_same_moment_is_the_same_message():
 
 
 def test_the_admin_needs_a_password_of_their_own(client, monkeypatch):
-    monkeypatch.setattr(db, "PASSWORD_SET", False)  # only the default password
-    response = client.post("/api/login", json={"email": "admin@zeenote.ai", "password": db.FAKE_PASSWORD})
-    assert response.status_code == 401 and "ZEENOTE_PASSWORD" in response.json()["detail"]
+    # the password every company's people share never opens the admin
+    assert client.post("/api/login", json={"email": "admin@zeenote.ai", "password": db.FAKE_PASSWORD}).status_code == 401
+    for unsafe in ("", db.FAKE_PASSWORD):  # not set, or the same as everyone's
+        monkeypatch.setattr(db, "ADMIN_PASSWORD", unsafe)
+        response = client.post("/api/login", json={"email": "admin@zeenote.ai", "password": unsafe})
+        assert response.status_code == 401 and "ZEENOTE_ADMIN_PASSWORD" in response.json()["detail"]
     assert client.post("/api/login", json={"email": "mike@zeenote.ai", "password": db.FAKE_PASSWORD}).status_code == 200
 
 
@@ -359,6 +363,9 @@ def test_many_wrong_passwords_wait(client):
         assert client.post("/api/login", json={"email": "mike@zeenote.ai", "password": "guess"}).status_code == 401
     assert client.post("/api/login", json={"email": "mike@zeenote.ai", "password": db.FAKE_PASSWORD}).status_code == 429
     assert client.post("/api/login", json={"email": "dan@zeenote.ai", "password": db.FAKE_PASSWORD}).status_code == 200  # others aren't held
+    # someone guessing from another address doesn't keep Mike out
+    other = client.post("/api/login", json={"email": "mike@zeenote.ai", "password": db.FAKE_PASSWORD}, headers={"cf-connecting-ip": "203.0.113.7"})
+    assert other.status_code == 200
 
 
 def test_a_sign_in_lasts_two_weeks(client):
@@ -412,3 +419,30 @@ def test_a_restored_database_is_kept(tmp_path):
     db.setup(path)
     with db.connect(path) as conn:
         assert conn.execute("select count(*) from companies where name = 'Contoso'").fetchone()[0] == 1
+
+
+def test_an_email_someone_signed_in_with_stays_theirs(client):
+    dan, admin = sign_in(client, "dan"), sign_in(client, "admin")
+    cova = team_id(client, dan, "Cova Team")
+    client.put(f"/api/teams/{cova}/people", headers=dan, json={"name": "Paul", "email": "paul@x.ai", "role": "Manager"})
+    client.post("/api/login", json={"email": "paul@x.ai", "password": db.FAKE_PASSWORD})  # Paul uses ZeeNote, without a report yet
+    new = {"name": "Other Co", "owner_name": "Paul", "owner_email": "paul@x.ai"}
+    assert client.post("/api/companies", headers=admin, json=new).status_code == 422
+    assert "paul@x.ai" in [person["email"] for person in client.get(f"/api/teams/{cova}/people", headers=dan).json()]
+
+
+def test_another_companys_template_doesnt_exist_whatever_is_sent(client):
+    nora, mike = sign_in(client, "nora"), sign_in(client, "mike")
+    cova = team_id(client, mike, "Cova Team")
+    assert client.put(f"/api/teams/{cova}/template", headers=nora, json={"rules": [{"id": "", "check": "nonsense"}]}).status_code == 404
+    assert client.put(f"/api/teams/{cova}/template", headers=mike, json={"rules": [{"id": "", "check": "nonsense"}]}).status_code == 403
+
+
+def test_no_rules_on_isnt_all_passed_and_an_empty_greeting_gets_the_usual_one(client, no_ai):
+    illia, mike = sign_in(client, "illia"), sign_in(client, "mike")
+    cova = team_id(client, illia, "Cova Team")
+    data = client.get(f"/api/teams/{cova}/template", headers=illia).json()
+    client.put(f"/api/teams/{cova}/template", headers=illia, json={**data, "rules": [{**rule, "enabled": False} for rule in data["rules"]]})
+    body = {"team_id": cova, "notes": "fixed the login page", "day": DAY, "reviewer": "Illia", "greeting": "", "check_ai": False}
+    result = client.post("/api/reports/write", headers=mike, json=body).json()
+    assert result["summary"] == "No rules checked" and "Good morning" in result["text"]

@@ -93,7 +93,7 @@ export default function Login() {
           <p>
             <b>Sample accounts</b> ·{" "}
             {local ? (
-              <>the password is <code>ZEENOTE_PASSWORD</code> in <code>.env</code>, or <code>zeenote</code> if it isn&apos;t set</>
+              <>the password is <code>ZEENOTE_PASSWORD</code> in <code>.env</code>, or <code>zeenote</code> if it isn&apos;t set. The admin&apos;s is <code>ZEENOTE_ADMIN_PASSWORD</code></>
             ) : (
               <>ask the person who shared this link for the password</>
             )}

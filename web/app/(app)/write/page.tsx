@@ -44,7 +44,7 @@ function withEarlierRules(result: Written, earlier: Written): Written {
   const rules = result.rules.map((rule) => (rule.status === "SKIP" ? before(rule) : rule));
   const run = rules.filter((rule) => rule.status !== "SKIP");
   const notRun = rules.length - run.length;
-  const summary = `${run.filter((rule) => rule.status === "PASS").length} of ${run.length} rules passed` + (notRun ? `, ${notRun} not checked` : "");
+  const summary = (run.length ? `${run.filter((rule) => rule.status === "PASS").length} of ${run.length} rules passed` : "No rules checked") + (notRun ? `, ${notRun} not checked` : "");
   return { ...result, rules, summary };
 }
 
@@ -381,8 +381,8 @@ export default function WritePage() {
                   <div className="card-foot">
                     {/* a button that looks like one, so it's clear the rules can be opened */}
                     <button type="button" className="btn sm rules-toggle" aria-expanded={showRules} aria-controls="rule-list" onClick={() => setShowRules(!showRules)}>
-                      <span className={`tag ${passed === run.length ? "ok" : "warn"}`}>
-                        <Icon name={passed === run.length ? "check" : "alert"} size={12} /> {checked.summary}
+                      <span className={`tag ${!run.length ? "off" : passed === run.length ? "ok" : "warn"}`}>
+                        <Icon name={!run.length ? "next" : passed === run.length ? "check" : "alert"} size={12} /> {checked.summary}
                       </span>
                       {showRules ? "Hide rules" : "Show rules"}
                       <span className="select-chevron"><Icon name="chevron" size={14} /></span>

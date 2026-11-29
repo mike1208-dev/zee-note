@@ -79,8 +79,9 @@ cd web
 npm install
 ```
 
-In `.env`, put a Groq key after `GROQ_API_KEY=` (free key: https://console.groq.com/keys), and a password of your own after
-`ZEENOTE_PASSWORD=`. **Never commit `.env` or share a key.**
+In `.env`, put a Groq key after `GROQ_API_KEY=` (free key: https://console.groq.com/keys), a password of your own after
+`ZEENOTE_PASSWORD=`, and a different one for the ZeeNote admin after `ZEENOTE_ADMIN_PASSWORD=`. **Never commit `.env` or
+share a key.**
 
 Run the API and the web app, each in its own window:
 
@@ -94,7 +95,7 @@ npm run dev
 ```
 
 Open http://localhost:3000 and sign in with a sample account. Every account uses the `ZEENOTE_PASSWORD` from `.env`
-(`zeenote` if it isn't set; the ZeeNote admin needs it set).
+(`zeenote` if it isn't set), except the ZeeNote admin, who signs in only with `ZEENOTE_ADMIN_PASSWORD`.
 
 | Account | Role | Can do |
 | --- | --- | --- |
@@ -128,8 +129,8 @@ cloudflared tunnel --url http://localhost:3000
 Limits to know:
 
 - **One password for everyone.** v1 has no real accounts: every sample person signs in with the same `ZEENOTE_PASSWORD`.
-  Share the link only with people you trust, send the password privately, and change it after a trial. A sign-in lasts two
-  weeks, and ten wrong passwords for one email make it wait 15 minutes.
+  Share the link only with people you trust, send the password privately, and change it after a trial. Never share the
+  admin's password. A sign-in lasts two weeks, and ten wrong passwords for one email from one place make it wait 15 minutes.
 - Everything people write goes to Groq with the key in `.env`, and they share its daily limit.
 - `ZEENOTE_API_URL` (where the web app finds the API) is read by `npm run build`, not by `npm start`.
 - A quick tunnel cuts a request after about 100 seconds. If the AI is slow, writing a report can fail with "Something went
