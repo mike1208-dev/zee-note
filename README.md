@@ -79,8 +79,10 @@ cd web
 npm install
 ```
 
-In `.env`, put a Groq key after `GROQ_API_KEY=` (free key: https://console.groq.com/keys), and a password of your own after
-`ZEENOTE_PASSWORD=`. **Never commit `.env` or share a key.**
+In `.env`, put a Groq key after `GROQ_API_KEY=` (free key: https://console.groq.com/keys), a password of your own of 10
+characters or more after `ZEENOTE_PASSWORD=`, without common words such as `password` or `123456` (the API doesn't
+start without one), and a different one for the ZeeNote admin
+after `ZEENOTE_ADMIN_PASSWORD=`. **Never commit `.env` or share a key.**
 
 Run the API and the web app, each in its own window:
 
@@ -93,8 +95,8 @@ cd web
 npm run dev
 ```
 
-Open http://localhost:3000 and sign in with a sample account. Every account uses the `ZEENOTE_PASSWORD` from `.env`
-(`zeenote` if it isn't set; the ZeeNote admin needs it set).
+Open http://localhost:3000 and sign in with a sample account. Every account uses the `ZEENOTE_PASSWORD` from `.env`,
+except the ZeeNote admin, who signs in only with `ZEENOTE_ADMIN_PASSWORD`.
 
 | Account | Role | Can do |
 | --- | --- | --- |
@@ -112,6 +114,7 @@ A [Cloudflare quick tunnel](https://developers.cloudflare.com/cloudflare-one/con
 gives the app on your computer a public `https://….trycloudflare.com` address while your computer and three windows are on:
 
 ```cmd
+set ZEENOTE_BEHIND_CLOUDFLARE=1
 .venv\Scripts\python -m uvicorn api.main:app
 ```
 
@@ -127,9 +130,12 @@ cloudflared tunnel --url http://localhost:3000
 
 Limits to know:
 
-- **One password for everyone.** v1 has no real accounts: every sample person signs in with the same `ZEENOTE_PASSWORD`.
-  Share the link only with people you trust, send the password privately, and change it after a trial. A sign-in lasts two
-  weeks, and ten wrong passwords for one email make it wait 15 minutes.
+- **One password for everyone.** v1 has no real accounts: every person, in every company, signs in with the same
+  `ZEENOTE_PASSWORD`, so anyone who has it can sign in as anyone. Use it only with made-up data, never real reports, until
+  each person has a password of their own. Share the link only with people you trust, send the password privately, and change it after a trial. Never share the
+  admin's password. A sign-in lasts two weeks, and ten wrong passwords for one email from one place make it wait 15 minutes.
+  `ZEENOTE_BEHIND_CLOUDFLARE=1` tells the API that "one place" is the person's own address, which only Cloudflare knows; set
+  it only with the tunnel.
 - Everything people write goes to Groq with the key in `.env`, and they share its daily limit.
 - `ZEENOTE_API_URL` (where the web app finds the API) is read by `npm run build`, not by `npm start`.
 - A quick tunnel cuts a request after about 100 seconds. If the AI is slow, writing a report can fail with "Something went
@@ -209,7 +215,11 @@ http://localhost:8501. Its rules can come from a Supabase database (`SUPABASE_UR
 
 ## Contributing
 
-- Start each piece of work from a GitHub issue, on a branch named `feature/<issue-number>-short-description`.
+- Start each piece of work from a GitHub issue titled `[TYPE] Short description` (`[FIX]`, `[FEAT]`, `[REFACTOR]`,
+  `[CHORE]`), with a `## What` checklist and a `## DoD` checklist.
+- Work on a branch from `develop` named `type/issue-<number>-short-description`, such as `fix/issue-12-date-after-page-change`.
 - Commit messages are one line, such as `feat: add the team feed` or `fix: keep the date after another page`.
-- Never push directly to `main` or `develop`: every change goes through a pull request with `Closes #<issue>`.
+- Never push directly to `main` or `develop`: every change goes through a pull request into `develop`.
+- Pull request titles use the same style as commits. The description has `## What changed` and `## How tested` (say plainly
+  what you couldn't test), and ends with `Closes #<issue>`, or `Part of #<issue>` when it does only part of it.
 - Run the tests and the type check before opening a pull request.
