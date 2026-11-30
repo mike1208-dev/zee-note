@@ -156,10 +156,11 @@ def test_the_notebook_has_valid_code_and_uses_functions_that_exist():
 SCORES = {"notes": 200, "right fields %": 95.0, "reports with a wrong fact and no warning": 2, "seconds per report (middle)": 12.0}
 
 
-def test_the_comparison_keeps_the_trained_model_when_it_meets_every_goal():
+def test_the_comparison_says_when_the_trained_model_meets_every_goal():
     text = report({"trained": SCORES, "groq": {**SCORES, "right fields %": 98.0, "seconds per report (middle)": 2.8}}, "trained", ["groq"])
     assert "| right fields % | 95.0 | 98.0 |" in text
-    assert "- [ ]" not in text and "Decision: keep the trained model as the default." in text
+    assert "- [ ]" not in text and "the trained model meets every goal. Notes written by hand decide the default model." in text
+    assert "Decision" not in text  # made-up notes alone don't choose the default
 
 
 @pytest.mark.parametrize(
@@ -170,10 +171,10 @@ def test_the_comparison_keeps_the_trained_model_when_it_meets_every_goal():
         ({"seconds per report (middle)": 45.0}, "seconds"),
     ],
 )
-def test_the_comparison_keeps_groq_when_a_goal_is_missed(changes, failed):
+def test_the_comparison_says_which_goal_is_missed(changes, failed):
     text = report({"trained": {**SCORES, **changes}, "groq": {**SCORES, "right fields %": 98.0}}, "trained", ["groq"])
     [missed] = [line for line in text.splitlines() if line.startswith("- [ ]")]
-    assert failed in missed and "Decision: keep Groq as the default for now." in text
+    assert failed in missed and "the trained model misses 1 goal." in text
 
 
 def test_the_comparison_warns_when_the_models_saw_different_notes(tmp_path):

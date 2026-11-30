@@ -193,7 +193,7 @@ run on our own server.
 3. **Scoring:** the app's own code scores the model before and after training:
    `python -m training.score_notes --name <name> --gguf <model file>`, or `--groq <model>`.
    Then `python -m training.compare_models untrained trained groq-20b --trained trained --cloud groq-20b` puts the
-   scores side by side and checks the goals below.
+   scores side by side and checks the goals below on the made-up notes. Notes written by hand decide the default model.
 4. **In the app:** in `.env`, set `LOCAL_MODEL_REPO` and `LOCAL_MODEL_FILE` (the private repository and the GGUF file the
    notebook printed), `LOCAL_MODEL_LABEL` and `HF_TOKEN`, or `LOCAL_MODEL_PATH` for a file on this computer, and restart the
    API. The web app then writes reports with the trained model, with the short prompt it learned, and nothing is sent to

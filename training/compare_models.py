@@ -1,5 +1,7 @@
 """
-Puts the scores of several models side by side, and says whether the trained model meets the goals in the README.
+Puts the scores of several models side by side, and says whether the trained model meets the goals in the README on
+the made-up notes. They come from the same generator as the training notes, so they don't decide the default model:
+notes written by hand do (#9).
 
     python -m training.compare_models untrained trained groq-20b --trained trained --cloud groq-20b
 
@@ -68,8 +70,9 @@ def report(scores: dict[str, dict], trained: str, cloud: list[str]) -> str:
         lines += [f"Warning: the models were scored on different numbers of notes ({', '.join(map(str, sorted(different)))}). Score them on the same notes.", ""]
     met = goals(scores[trained], [scores[name] for name in cloud])
     lines += [f"- [{'x' if ok else ' '}] {goal}" for goal, ok in met]
-    keep = all(ok for _, ok in met)
-    lines += ["", f"Decision: {'keep the trained model as the default' if keep else 'keep Groq as the default for now'}."]
+    missed = sum(not ok for _, ok in met)
+    result = "meets every goal" if not missed else f"misses {missed} goal{'' if missed == 1 else 's'}"
+    lines += ["", f"On the made-up notes, the trained model {result}. Notes written by hand decide the default model."]
     return "\n".join(lines)
 
 
