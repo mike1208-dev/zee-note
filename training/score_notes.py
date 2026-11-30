@@ -153,7 +153,7 @@ def summary(results: list[dict]) -> dict:
     }
 
 
-def gguf_model(path: str):
+def gguf_model(path: str, json_rule: bool = True):
     from llama_cpp import Llama
 
     from checker.local_model import threads
@@ -162,9 +162,9 @@ def gguf_model(path: str):
 
     def ask(prompt: str) -> str:
         llm.reset()
-        response = llm.create_chat_completion(
-            messages=[{"role": "user", "content": prompt}], temperature=0, max_tokens=MAX_ANSWER_TOKENS, response_format={"type": "json_object"}
-        )
+        # a trained model is asked without the JSON rule, as in the app
+        rule = {"response_format": {"type": "json_object"}} if json_rule else {}
+        response = llm.create_chat_completion(messages=[{"role": "user", "content": prompt}], temperature=0, max_tokens=MAX_ANSWER_TOKENS, **rule)
         return response["choices"][0]["message"]["content"]
 
     return ask
@@ -266,7 +266,7 @@ def main():
     args = parser.parse_args()
     examples = read(args.file)[: args.limit or None]
     path = OUTPUT / f"answers_{args.name}.jsonl"
-    rows = run(examples, gguf_model(args.gguf) if args.gguf else groq_model(args.groq), path, args.short) if args.gguf or args.groq else read(path)
+    rows = run(examples, gguf_model(args.gguf, json_rule=not args.short) if args.gguf else groq_model(args.groq), path, args.short) if args.gguf or args.groq else read(path)
     scores = score(examples, rows)
     write(OUTPUT / f"scores_{args.name}.json", [scores])
     for name, value in scores.items():

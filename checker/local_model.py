@@ -59,7 +59,8 @@ class LocalClient:
 
     def _create(self, messages: list[dict], temperature: float = 0, max_completion_tokens: int = MAX_ANSWER_TOKENS, schema: dict | None = ANSWER_SCHEMA, **_):
         """
-        schema: the shape of the answer, the one of a rule check by default. None for any JSON, such as a report's fields.
+        schema: the shape of the answer, the one of a rule check by default. None for no rule at all, for a model trained to
+        answer in JSON, such as the report writer: llama.cpp checks every word against the rule, which makes it much slower.
         """
         with self._lock:
             started = time.perf_counter()
@@ -67,7 +68,7 @@ class LocalClient:
                 messages=messages,
                 temperature=temperature,
                 max_tokens=max_completion_tokens,
-                response_format={"type": "json_object", **({"schema": schema} if schema else {})},
+                **({"response_format": {"type": "json_object", "schema": schema}} if schema else {}),
             )
             print(f"Local model: answered in {time.perf_counter() - started:.1f} s, tokens: {response.get('usage')}", flush=True)
         choice = response["choices"][0]

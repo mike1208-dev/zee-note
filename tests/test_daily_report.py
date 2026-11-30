@@ -228,8 +228,8 @@ def test_the_trained_model_gets_the_prompt_it_was_trained_on(trained_model):
     [call] = trained_model.calls
     trained = to_chat({"day": "2026-11-25", "notes": notes, "answer": {}})["prompt"]
     assert call["messages"] == trained
-    # any JSON, not the answer of a rule check, and room for a whole report
-    assert call["response_format"] == {"type": "json_object"} and call["max_tokens"] == MAX_ANSWER_TOKENS
+    # no JSON rule, which slows the model down, and room for a whole report
+    assert "response_format" not in call and call["max_tokens"] == MAX_ANSWER_TOKENS
     assert [task.task for task in draft.done] == ["Fixed the login page"]
 
 
@@ -256,3 +256,10 @@ def test_a_local_model_that_cant_load_says_why(monkeypatch, error, says):
     monkeypatch.setitem(sys.modules, "groq", None)
     with pytest.raises(WriterError, match=re.escape(says)):
         extract("fixed the login page", day=date(2026, 11, 25))
+
+
+def test_a_report_in_a_code_block_is_still_read(trained_model):
+    trained_model.create_chat_completion = lambda **_: {
+        "choices": [{"message": {"content": '```json\n{"done": [{"task": "Fixed the login page"}]}\n```'}, "finish_reason": "stop"}]
+    }
+    assert [task.task for task in extract("fixed the login page", day=date(2026, 11, 25)).done] == ["Fixed the login page"]

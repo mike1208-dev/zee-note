@@ -238,7 +238,7 @@ def _ask(client, model: str, prompt: str):
     # gpt-oss models think before they answer. Thinking less is enough here, and saves the daily limit
     options = {"reasoning_effort": "low"} if model.startswith("openai/gpt-oss") else {}
     if model == local_model.MODEL_ID:
-        options = {"schema": None}  # the fields of a report, not the answer of a rule check
+        options = {"schema": None}  # trained to answer with a report's fields in JSON, so faster without a rule
     try:
         response = client.chat.completions.create(
             model=model,
@@ -255,7 +255,8 @@ def _ask(client, model: str, prompt: str):
     if getattr(response.choices[0], "finish_reason", "") == "length":
         raise WriterError("The notes are too long for this model. Shorten them, or choose another model.")
     try:
-        return json.loads(response.choices[0].message.content or "", strict=False)
+        content = (response.choices[0].message.content or "").strip()
+        return json.loads(content.removeprefix("```json").removesuffix("```"), strict=False)
     except json.JSONDecodeError:
         return None
 
