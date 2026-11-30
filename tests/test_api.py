@@ -207,7 +207,6 @@ def test_rules_turned_off_new_and_wrong(client):
     assert client.put(f"/api/teams/{app_team}/template", headers=illia, json={**data, "rules": no_question}).status_code == 422
 
 
-
 def test_ai_rules_off_with_the_local_model_are_not_points(client, monkeypatch):
     monkeypatch.setenv("LOCAL_MODEL_PATH", "notes.gguf")
     monkeypatch.setitem(sys.modules, "groq", None)  # any use of Groq would fail
@@ -219,6 +218,7 @@ def test_ai_rules_off_with_the_local_model_are_not_points(client, monkeypatch):
     assert skipped and local_model._client is None  # the model wasn't even loaded
     assert not any("not checked" in point for point in result["points"])  # nothing to answer
     assert result["summary"].endswith(f", {len(skipped)} not checked")
+
 
 def test_reset(client):
     illia = sign_in(client, "illia")
