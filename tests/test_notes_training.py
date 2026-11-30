@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 import training.score_notes
+from training.compare_models import read_scores, report
 from training.make_notes import DETAILS, SPLITS, SUBJECTS, Maker, make, part, problem_with, to_chat
 from training.score_notes import compare, draft_of, read, run, score
 
@@ -148,3 +149,34 @@ def test_the_notebook_has_valid_code_and_uses_functions_that_exist():
     plain = "\n".join(line.replace(line.strip(), "pass") if line.strip().startswith(("!", "%")) else line for line in lines)
     names = {alias.name for node in ast.walk(ast.parse(plain)) if isinstance(node, ast.ImportFrom) and node.module == "training.score_notes" for alias in node.names}
     assert names and all(hasattr(training.score_notes, name) for name in names)
+
+
+# --- Comparing the trained model with the cloud ---------------------------------------------------
+
+SCORES = {"notes": 200, "right fields %": 95.0, "reports with a wrong fact and no warning": 2, "seconds per report (middle)": 12.0}
+
+
+def test_the_comparison_keeps_the_trained_model_when_it_meets_every_goal():
+    text = report({"trained": SCORES, "groq": {**SCORES, "right fields %": 98.0, "seconds per report (middle)": 2.8}}, "trained", ["groq"])
+    assert "| right fields % | 95.0 | 98.0 |" in text
+    assert "- [ ]" not in text and "Decision: keep the trained model as the default." in text
+
+
+@pytest.mark.parametrize(
+    "changes, failed",
+    [
+        ({"reports with a wrong fact and no warning": 5}, "wrong fact"),
+        ({"right fields %": 90.0}, "Right fields"),
+        ({"seconds per report (middle)": 45.0}, "seconds"),
+    ],
+)
+def test_the_comparison_keeps_groq_when_a_goal_is_missed(changes, failed):
+    text = report({"trained": {**SCORES, **changes}, "groq": {**SCORES, "right fields %": 98.0}}, "trained", ["groq"])
+    [missed] = [line for line in text.splitlines() if line.startswith("- [ ]")]
+    assert failed in missed and "Decision: keep Groq as the default for now." in text
+
+
+def test_the_comparison_warns_when_the_models_saw_different_notes(tmp_path):
+    (tmp_path / "scores_groq.json").write_text(json.dumps({**SCORES, "notes": 20}) + "\n", encoding="utf-8")
+    text = report({"trained": SCORES, "groq": read_scores("groq", tmp_path)}, "trained", ["groq"])
+    assert "different numbers of notes (20, 200)" in text

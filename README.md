@@ -192,6 +192,8 @@ run on our own server.
    choose **Runtime → Change runtime type → T4 GPU**, and run the cells from top to bottom.
 3. **Scoring:** the app's own code scores the model before and after training:
    `python -m training.score_notes --name <name> --gguf <model file>`, or `--groq <model>`.
+   Then `python -m training.compare_models untrained trained groq-20b --trained trained --cloud groq-20b` puts the
+   scores side by side and checks the goals below.
 
 | Goal | Value |
 | --- | --- |
