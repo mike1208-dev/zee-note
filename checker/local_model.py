@@ -28,6 +28,10 @@ _client = None
 _load_lock = threading.Lock()
 
 
+class LocalModelError(Exception):
+    pass
+
+
 def is_configured() -> bool:
     return bool(os.getenv("LOCAL_MODEL_PATH") or (os.getenv("LOCAL_MODEL_REPO") and os.getenv("LOCAL_MODEL_FILE")))
 
@@ -53,18 +57,23 @@ class LocalClient:
         self._lock = threading.Lock()  # a llama.cpp model can only answer one question at a time
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
 
-    def _create(self, messages: list[dict], temperature: float = 0, **_):
+    def _create(self, messages: list[dict], temperature: float = 0, max_completion_tokens: int = MAX_ANSWER_TOKENS, schema: dict | None = ANSWER_SCHEMA, **_):
+        """
+        schema: the shape of the answer, the one of a rule check by default. None for no rule at all, for a model trained to
+        answer in JSON, such as the report writer: llama.cpp checks every word against the rule, which makes it much slower.
+        """
         with self._lock:
             started = time.perf_counter()
             response = self._llm.create_chat_completion(
                 messages=messages,
                 temperature=temperature,
-                max_tokens=MAX_ANSWER_TOKENS,
-                response_format={"type": "json_object", "schema": ANSWER_SCHEMA},
+                max_tokens=max_completion_tokens,
+                **({"response_format": {"type": "json_object", "schema": schema}} if schema else {}),
             )
             print(f"Local model: answered in {time.perf_counter() - started:.1f} s, tokens: {response.get('usage')}", flush=True)
-        message = SimpleNamespace(content=response["choices"][0]["message"]["content"])
-        return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+        choice = response["choices"][0]
+        message = SimpleNamespace(content=choice["message"]["content"])
+        return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason=choice.get("finish_reason", ""))])
 
 
 def _load() -> LocalClient:
@@ -93,5 +102,15 @@ def get_client() -> LocalClient:
     global _client
     with _load_lock:
         if _client is None:
-            _client = _load()
+            try:
+                _client = _load()
+            except ImportError as e:
+                raise LocalModelError("llama-cpp-python isn't installed, so the local model can't run. Run: pip install -r requirements.txt") from e
+            except Exception as e:  # wrong repository or file name, no HF_TOKEN for a private one, not enough memory, ...
+                print(f"Local model: {type(e).__name__}: {e}", flush=True)
+                # the error itself only in the log: it can name the private repository or a path on the server
+                raise LocalModelError(
+                    "The local model couldn't be loaded. Check LOCAL_MODEL_REPO, LOCAL_MODEL_FILE or LOCAL_MODEL_PATH, "
+                    "and HF_TOKEN for a private repository, in .env. The API's log has the error."
+                ) from e
     return _client

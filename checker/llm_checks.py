@@ -105,6 +105,13 @@ def only_known_terms(known: list[str], reason: str, quote: str) -> bool:
     return all(is_known(word) or word.lower() in QUOTE_WORDS for word in in_quote)
 
 
+def app_model() -> str:
+    """
+    The web app's model: the local (trained) one when it's set up in .env, so notes and reports stay on this computer. Groq otherwise.
+    """
+    return local_model.MODEL_ID if local_model.is_configured() else DEFAULT_MODEL
+
+
 def default_client(model: str = DEFAULT_MODEL):
     if model == local_model.MODEL_ID:
         return local_model.get_client()
