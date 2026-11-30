@@ -108,8 +108,9 @@ def get_client() -> LocalClient:
                 raise LocalModelError("llama-cpp-python isn't installed, so the local model can't run. Run: pip install -r requirements.txt") from e
             except Exception as e:  # wrong repository or file name, no HF_TOKEN for a private one, not enough memory, ...
                 print(f"Local model: {type(e).__name__}: {e}", flush=True)
+                # the error itself only in the log: it can name the private repository or a path on the server
                 raise LocalModelError(
-                    f"The local model couldn't be loaded ({type(e).__name__}: {e}). Check LOCAL_MODEL_REPO, LOCAL_MODEL_FILE "
-                    "or LOCAL_MODEL_PATH, and HF_TOKEN for a private repository, in .env."
+                    "The local model couldn't be loaded. Check LOCAL_MODEL_REPO, LOCAL_MODEL_FILE or LOCAL_MODEL_PATH, "
+                    "and HF_TOKEN for a private repository, in .env. The API's log has the error."
                 ) from e
     return _client

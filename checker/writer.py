@@ -59,7 +59,6 @@ TERM = re.compile(r"\b(?:[A-Z]{2,}[A-Za-z0-9]*|[A-Za-z]+[A-Z][A-Za-z0-9]*)\b")
 
 class WriterError(Exception):
     """
-
     A message for the user.
     """
 

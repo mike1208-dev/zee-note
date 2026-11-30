@@ -10,6 +10,9 @@ from checker.styles import Style
 AI_AT_ONCE = 4  # AI rules asked at the same time
 
 
+LOCAL_OFF = "AI checks are off with the local model, which isn't trained for them yet."  # not a point to check: nobody can answer it
+
+
 def run_checks(
     text: str,
     style: Style,
@@ -34,7 +37,7 @@ def run_checks(
             if not use_llm:
                 results[i] = CheckResult.from_rule(rule, SKIP, message="AI checks are turned off.")
             elif untrained:
-                results[i] = CheckResult.from_rule(rule, SKIP, message="AI checks are off with the local model, which isn't trained for them yet.")
+                results[i] = CheckResult.from_rule(rule, SKIP, message=LOCAL_OFF)
             elif secret_found and model != local_model.MODEL_ID:
                 message = "Not sent to the AI service, because the text may contain a secret. Remove it and check again."
                 results[i] = CheckResult.from_rule(rule, SKIP, message=message)

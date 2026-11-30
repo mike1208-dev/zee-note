@@ -181,7 +181,7 @@ def test_local_model_failure_is_skipped_and_never_sent_to_groq(monkeypatch):
     monkeypatch.setattr(local_model, "_load", broken)
     monkeypatch.setitem(sys.modules, "groq", None)  # any use of Groq would fail differently
     [result] = run_checks("text", LLM_STYLE, model=local_model.MODEL_ID)
-    assert result.status == SKIP and "model file missing" in result.message
+    assert result.status == SKIP and "couldn't be loaded" in result.message and "model file missing" not in result.message
 
 
 def test_local_model_is_off_until_configured(monkeypatch):
@@ -249,7 +249,7 @@ def test_ai_rules_are_off_with_the_web_apps_local_model(monkeypatch):
 
 @pytest.mark.parametrize(
     "error, says",
-    [(FileNotFoundError("notes.gguf"), "couldn't be loaded (FileNotFoundError: notes.gguf). Check LOCAL_MODEL_REPO"), (ImportError("llama_cpp"), "llama-cpp-python isn't installed")],
+    [(FileNotFoundError("/srv/notes.gguf"), "couldn't be loaded. Check LOCAL_MODEL_REPO"), (ImportError("llama_cpp"), "llama-cpp-python isn't installed")],
 )
 def test_a_local_model_that_cant_load_says_why(monkeypatch, error, says):
     def broken():
@@ -259,8 +259,9 @@ def test_a_local_model_that_cant_load_says_why(monkeypatch, error, says):
     monkeypatch.setattr(local_model, "_client", None)
     monkeypatch.setattr(local_model, "_load", broken)
     monkeypatch.setitem(sys.modules, "groq", None)
-    with pytest.raises(WriterError, match=re.escape(says)):
+    with pytest.raises(WriterError, match=re.escape(says)) as raised:
         extract("fixed the login page", day=date(2026, 11, 25))
+    assert "/srv" not in str(raised.value)  # a path on the server stays in the log
 
 
 def test_a_report_in_a_code_block_is_still_read(trained_model):

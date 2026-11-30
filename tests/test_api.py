@@ -1,5 +1,6 @@
 import os
 import sqlite3
+import sys
 import tempfile
 from datetime import date
 
@@ -12,6 +13,7 @@ fastapi = pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient  # noqa: E402
 
 from api import db, main  # noqa: E402
+from checker import local_model  # noqa: E402
 from checker.writer import Draft, Task  # noqa: E402
 
 DAY = date.today().isoformat()  # a report must be within a year of today
@@ -204,6 +206,19 @@ def test_rules_turned_off_new_and_wrong(client):
     no_question = [*data["rules"], {"id": "", "check": "llm", "title": "Empty", "enabled": True}]
     assert client.put(f"/api/teams/{app_team}/template", headers=illia, json={**data, "rules": no_question}).status_code == 422
 
+
+
+def test_ai_rules_off_with_the_local_model_are_not_points(client, monkeypatch):
+    monkeypatch.setenv("LOCAL_MODEL_PATH", "notes.gguf")
+    monkeypatch.setitem(sys.modules, "groq", None)  # any use of Groq would fail
+    illia = sign_in(client, "illia")
+    app_team = team_id(client, illia, "Cova Team")
+    text = "- **Yesterday**\n  - Fixed the login page\n- **Today**\n  - Write the tests\n- **Blockers**\n  - None"
+    result = client.post("/api/reports/check", headers=illia, json={"team_id": app_team, "text": text, "check_ai": True}).json()
+    skipped = [rule for rule in result["rules"] if rule["status"] == "SKIP"]
+    assert skipped and local_model._client is None  # the model wasn't even loaded
+    assert not any("not checked" in point for point in result["points"])  # nothing to answer
+    assert result["summary"].endswith(f", {len(skipped)} not checked")
 
 def test_reset(client):
     illia = sign_in(client, "illia")
