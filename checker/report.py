@@ -10,16 +10,23 @@ from checker.styles import Style
 AI_AT_ONCE = 4  # AI rules asked at the same time
 
 
+LOCAL_OFF = "AI checks are off with the local model, which isn't trained for them yet."  # not a point to check: nobody can answer it
+
+
 def run_checks(
     text: str,
     style: Style,
     use_llm: bool = True,
-    model: str = llm_checks.DEFAULT_MODEL,
+    model: str | None = None,
     client=None,
 ) -> list[CheckResult]:
     """
-    Runs every rule of the style on the text, and gives the results in the order of the rules.
+    Runs every rule of the style on the text, and gives the results in the order of the rules. model: llm_checks.app_model() by default.
     """
+    # the web app's local model is trained to write reports, not to check rules, and is slow at it: no AI checks with it
+    # until it's scored on them. A model chosen by name (the Streamlit pages) is still asked
+    untrained = model is None and llm_checks.app_model() == local_model.MODEL_ID
+    model = model or llm_checks.app_model()
     # whatever the rules are, a text that may hold a key or a password never goes to the AI service
     secret_found = basic_checks.no_secrets(text, {}).status != PASS
     results: list[CheckResult | None] = [None] * len(style.rules)
@@ -29,6 +36,8 @@ def run_checks(
         if check == "llm":
             if not use_llm:
                 results[i] = CheckResult.from_rule(rule, SKIP, message="AI checks are turned off.")
+            elif untrained:
+                results[i] = CheckResult.from_rule(rule, SKIP, message=LOCAL_OFF)
             elif secret_found and model != local_model.MODEL_ID:
                 message = "Not sent to the AI service, because the text may contain a secret. Remove it and check again."
                 results[i] = CheckResult.from_rule(rule, SKIP, message=message)

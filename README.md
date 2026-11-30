@@ -61,12 +61,12 @@ ZeeNote asks: *Practiced the project presentation: what is the status (Done or I
 | Web app | Next.js 16, React 19, TypeScript (`web/`) |
 | API | FastAPI, SQLite (`api/`) |
 | Report writer and checks | Python (`checker/`) |
-| AI | [Groq](https://console.groq.com) for now; our own model trained with LoRA in Google Colab (`training/`) |
+| AI | Our own model trained with LoRA in Google Colab (`training/`), run in the app with llama.cpp; [Groq](https://console.groq.com) without it |
 
 ## Quick start
 
-Needs **Python 3.11** and **Node.js 20.9 or newer**. The commands are for Windows (Command Prompt); on macOS or Linux use
-`source .venv/bin/activate` and `cp` instead.
+Needs **Python 3.11** and **Node.js 20.9 or newer**. The commands are for Windows (Command Prompt). In Git Bash, use
+forward slashes (`.venv/Scripts/python`) and `cp`; on macOS or Linux use `source .venv/bin/activate` and `cp`.
 
 ```cmd
 git clone https://github.com/mike1208-dev/zee-note.git
@@ -136,7 +136,7 @@ Limits to know:
   admin's password. A sign-in lasts two weeks, and ten wrong passwords for one email from one place make it wait 15 minutes.
   `ZEENOTE_BEHIND_CLOUDFLARE=1` tells the API that "one place" is the person's own address, which only Cloudflare knows; set
   it only with the tunnel.
-- Everything people write goes to Groq with the key in `.env`, and they share its daily limit.
+- Without the local model, everything people write goes to Groq with the key in `.env`, and they share its daily limit.
 - `ZEENOTE_API_URL` (where the web app finds the API) is read by `npm run build`, not by `npm start`.
 - A quick tunnel cuts a request after about 100 seconds. If the AI is slow, writing a report can fail with "Something went
   wrong (524)"; trying again usually works.
@@ -194,6 +194,13 @@ run on our own server.
    `python -m training.score_notes --name <name> --gguf <model file>`, or `--groq <model>`.
    Then `python -m training.compare_models untrained trained groq-20b --trained trained --cloud groq-20b` puts the
    scores side by side and checks the goals below.
+4. **In the app:** in `.env`, set `LOCAL_MODEL_REPO` and `LOCAL_MODEL_FILE` (the private repository and the GGUF file the
+   notebook printed), `LOCAL_MODEL_LABEL` and `HF_TOKEN`, or `LOCAL_MODEL_PATH` for a file on this computer, and restart the
+   API. The web app then writes reports with the trained model, with the short prompt it learned, and nothing is sent to
+   Groq. AI rule checks are off with it, because it isn't trained for them yet; the other checks still run. The model loads
+   on the first report and answers one question at a time. On a CPU, the q4 file (`llama_model_quantize` from the q8 one)
+   is about twice as fast as q8, with almost the same scores. On notes written by hand it still makes more mistakes than
+   Groq (#9), so the team keeps Groq (no `LOCAL_MODEL_*` in `.env`) until it is trained on more real styles of notes.
 
 | Goal | Value |
 | --- | --- |
