@@ -15,16 +15,11 @@ from datetime import date, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
-from checker.writer import WriterError, extract, long_date
+from checker.writer import SHORT_PROMPT, WriterError, extract, long_date
 
 OUTPUT = Path("data/notes")
 SPLITS = ("train", "val", "test")
 
-# A trained model doesn't need the long rules of the app's prompt
-SHORT_PROMPT = """Sort the notes into the fields of a daily report, as JSON. The report is for {day}, so "done" is the work of {done_days}. Use only facts from the notes.
-
-Notes:
-{notes}"""
 
 SUBJECTS = """booking list|password reset form|checkout page|user profile|order history|search filter|payment form|admin dashboard|email template|login page
 notification badge|report export|calendar view|product page|shopping cart|sign up form|file upload|settings page|invoice table|customer list

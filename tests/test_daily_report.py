@@ -1,5 +1,7 @@
 import json
+import re
 import sys
+from datetime import date
 
 import pytest
 
@@ -8,6 +10,7 @@ from checker.basic_checks import mention_at_top, required_sections, working_hour
 from checker.report import run_checks
 from checker.result import FAIL, PASS, SKIP
 from checker.styles import Style, load_styles
+from checker.writer import MAX_ANSWER_TOKENS, WriterError, extract
 
 RULES = {rule["id"]: rule for rule in load_styles()["daily_report"].rules}
 
@@ -190,3 +193,66 @@ def test_local_model_is_off_until_configured(monkeypatch):
     monkeypatch.setenv("LOCAL_MODEL_FILE", "model.gguf")
     assert local_model.is_configured()
     assert local_model.MODEL_ID not in llm_checks.MODELS  # the pages add it when it's set up
+
+
+# --- The trained model in the web app -----------------------------------------------------------
+
+
+class FakeNotesLlama(FakeLlama):
+    def create_chat_completion(self, **kwargs):
+        self.calls.append(kwargs)
+        content = json.dumps({"done": [{"task": "Fixed the login page"}], "no_blockers": True})
+        return {"choices": [{"message": {"content": content}, "finish_reason": "stop"}]}
+
+
+@pytest.fixture
+def trained_model(monkeypatch):
+    llama = FakeNotesLlama()
+    monkeypatch.setenv("LOCAL_MODEL_PATH", "notes.gguf")
+    monkeypatch.setattr(local_model, "_client", local_model.LocalClient(llama))
+    monkeypatch.setitem(sys.modules, "groq", None)  # any use of Groq would fail
+    return llama
+
+
+def test_the_app_uses_the_local_model_once_it_is_set_up(monkeypatch):
+    assert llm_checks.app_model() == llm_checks.DEFAULT_MODEL
+    monkeypatch.setenv("LOCAL_MODEL_PATH", "notes.gguf")
+    assert llm_checks.app_model() == local_model.MODEL_ID
+
+
+def test_the_trained_model_gets_the_prompt_it_was_trained_on(trained_model):
+    from training.make_notes import to_chat
+
+    notes = "fixed the login page. no blockers"
+    draft = extract(notes, day=date(2026, 11, 25))
+    [call] = trained_model.calls
+    trained = to_chat({"day": "2026-11-25", "notes": notes, "answer": {}})["prompt"]
+    assert call["messages"] == trained
+    # any JSON, not the answer of a rule check, and room for a whole report
+    assert call["response_format"] == {"type": "json_object"} and call["max_tokens"] == MAX_ANSWER_TOKENS
+    assert [task.task for task in draft.done] == ["Fixed the login page"]
+
+
+def test_ai_rules_use_the_local_model_once_it_is_set_up(monkeypatch):
+    llama = FakeLlama()
+    monkeypatch.setenv("LOCAL_MODEL_PATH", "notes.gguf")
+    monkeypatch.setattr(local_model, "_client", local_model.LocalClient(llama))
+    monkeypatch.setitem(sys.modules, "groq", None)
+    [result] = run_checks("Worked on it", LLM_STYLE)
+    assert result.status == FAIL and llama.calls[0]["response_format"]["schema"] == local_model.ANSWER_SCHEMA
+
+
+@pytest.mark.parametrize(
+    "error, says",
+    [(FileNotFoundError("notes.gguf"), "couldn't be loaded (FileNotFoundError: notes.gguf). Check LOCAL_MODEL_REPO"), (ImportError("llama_cpp"), "llama-cpp-python isn't installed")],
+)
+def test_a_local_model_that_cant_load_says_why(monkeypatch, error, says):
+    def broken():
+        raise error
+
+    monkeypatch.setenv("LOCAL_MODEL_PATH", "notes.gguf")
+    monkeypatch.setattr(local_model, "_client", None)
+    monkeypatch.setattr(local_model, "_load", broken)
+    monkeypatch.setitem(sys.modules, "groq", None)
+    with pytest.raises(WriterError, match=re.escape(says)):
+        extract("fixed the login page", day=date(2026, 11, 25))

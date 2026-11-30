@@ -8,7 +8,7 @@ import re
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 
-from checker import basic_checks, llm_checks, statuses
+from checker import basic_checks, llm_checks, local_model, statuses
 from checker.result import PASS
 from checker.styles import Style
 
@@ -46,12 +46,20 @@ Rules:
 Answer only with JSON in this format:
 {{"done": [{{"project": "", "issue": "", "label": "", "task": "", "purpose": "", "status": "", "refs": [{{"ref": "", "status": ""}}]}}], "plans": [{{"project": "", "issue": "", "label": "", "task": "", "refs": [{{"ref": ""}}]}}], "blockers": [""], "no_blockers": true, "older": [""], "later": [""], "others": [""], "overall": "", "remarks": [""], "reviewer": "", "report_date": ""}}"""
 
+# The local model is trained on this short prompt, without the long rules above (training/make_notes.py). After a change,
+# make the notes again and train again
+SHORT_PROMPT = """Sort the notes into the fields of a daily report, as JSON. The report is for {day}, so "done" is the work of {done_days}. Use only facts from the notes.
+
+Notes:
+{notes}"""
+
 NUMBER_WORDS = {word: str(n) for n, word in enumerate("one two three four five six seven eight nine ten eleven twelve".split(), start=1)}
 TERM = re.compile(r"\b(?:[A-Z]{2,}[A-Za-z0-9]*|[A-Za-z]+[A-Z][A-Za-z0-9]*)\b")
 
 
 class WriterError(Exception):
     """
+
     A message for the user.
     """
 
@@ -229,6 +237,8 @@ def _ask(client, model: str, prompt: str):
     """
     # gpt-oss models think before they answer. Thinking less is enough here, and saves the daily limit
     options = {"reasoning_effort": "low"} if model.startswith("openai/gpt-oss") else {}
+    if model == local_model.MODEL_ID:
+        options = {"schema": None}  # the fields of a report, not the answer of a rule check
     try:
         response = client.chat.completions.create(
             model=model,
@@ -250,10 +260,11 @@ def _ask(client, model: str, prompt: str):
         return None
 
 
-def extract(notes: str, model: str = llm_checks.DEFAULT_MODEL, client=None, day: date | None = None, first_section: str = "Yesterday") -> Draft:
+def extract(notes: str, model: str | None = None, client=None, day: date | None = None, first_section: str = "Yesterday") -> Draft:
     """
-    Sorts the notes into fields with the AI, then checks every field against the notes.
+    Sorts the notes into fields with the AI, then checks every field against the notes. model: llm_checks.app_model() by default.
     """
+    model = model or llm_checks.app_model()
     if not notes.strip():
         raise WriterError("Please write some notes first.")
     if len(notes) > MAX_CHARS:
@@ -261,7 +272,7 @@ def extract(notes: str, model: str = llm_checks.DEFAULT_MODEL, client=None, day:
     if basic_checks.no_secrets(notes, {}).status != PASS:
         raise WriterError("The notes may contain a key or password, so they weren't sent to the AI service. Remove it and try again.")
     # triple quotes in the notes would end them early in the prompt
-    prompt = PROMPT.format(notes=notes.replace('"""', "'''"), **_days(day or date.today(), first_section))
+    prompt = (SHORT_PROMPT if model == local_model.MODEL_ID else PROMPT).format(notes=notes.replace('"""', "'''"), **_days(day or date.today(), first_section))
     try:
         client = client or llm_checks.default_client(model)
         data = _ask(client, model, prompt)
@@ -269,6 +280,8 @@ def extract(notes: str, model: str = llm_checks.DEFAULT_MODEL, client=None, day:
             data = _ask(client, model, prompt)
     except WriterError:
         raise
+    except local_model.LocalModelError as e:
+        raise WriterError(str(e)) from e
     except Exception as e:  # no API key, rate limit, model retired, ...
         if getattr(e, "status_code", None) is not None:
             raise WriterError(llm_checks.error_text(e)) from e

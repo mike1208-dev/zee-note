@@ -16,6 +16,7 @@ import time
 from datetime import date
 from pathlib import Path
 
+from checker.llm_checks import DEFAULT_MODEL
 from checker.writer import Draft, WriterError, extract
 from training.make_notes import OUTPUT, as_client, to_chat, write
 
@@ -205,7 +206,7 @@ def app_prompt(example: dict) -> str:
     client = as_client({})
     client.chat.completions.create = create
     try:
-        extract(example["notes"], client=client, day=date.fromisoformat(example["day"]))
+        extract(example["notes"], model=DEFAULT_MODEL, client=client, day=date.fromisoformat(example["day"]))
     except WriterError:
         pass
     return sent[0]

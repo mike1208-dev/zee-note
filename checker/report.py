@@ -14,12 +14,13 @@ def run_checks(
     text: str,
     style: Style,
     use_llm: bool = True,
-    model: str = llm_checks.DEFAULT_MODEL,
+    model: str | None = None,
     client=None,
 ) -> list[CheckResult]:
     """
-    Runs every rule of the style on the text, and gives the results in the order of the rules.
+    Runs every rule of the style on the text, and gives the results in the order of the rules. model: llm_checks.app_model() by default.
     """
+    model = model or llm_checks.app_model()
     # whatever the rules are, a text that may hold a key or a password never goes to the AI service
     secret_found = basic_checks.no_secrets(text, {}).status != PASS
     results: list[CheckResult | None] = [None] * len(style.rules)
