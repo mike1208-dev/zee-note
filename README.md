@@ -194,8 +194,10 @@ run on our own server.
    `python -m training.score_notes --name <name> --gguf <model file>`, or `--groq <model>`.
 4. **In the app:** in `.env`, set `LOCAL_MODEL_REPO` and `LOCAL_MODEL_FILE` (the private repository and the GGUF file the
    notebook printed), `LOCAL_MODEL_LABEL` and `HF_TOKEN`, or `LOCAL_MODEL_PATH` for a file on this computer, and restart the
-   API. The web app then writes reports with the trained model, with the short prompt it learned, and checks AI rules with
-   it too. Nothing is sent to Groq. The model loads on the first report and answers one question at a time.
+   API. The web app then writes reports with the trained model, with the short prompt it learned, and nothing is sent to
+   Groq. AI rule checks are off with it, because it isn't trained for them yet; the other checks still run. The model loads
+   on the first report and answers one question at a time. On a CPU, the q4 file (`llama_model_quantize` from the q8 one)
+   is about twice as fast as q8, with almost the same scores.
 
 | Goal | Value |
 | --- | --- |

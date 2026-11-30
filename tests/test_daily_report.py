@@ -233,13 +233,18 @@ def test_the_trained_model_gets_the_prompt_it_was_trained_on(trained_model):
     assert [task.task for task in draft.done] == ["Fixed the login page"]
 
 
-def test_ai_rules_use_the_local_model_once_it_is_set_up(monkeypatch):
+def test_ai_rules_are_off_with_the_web_apps_local_model(monkeypatch):
     llama = FakeLlama()
     monkeypatch.setenv("LOCAL_MODEL_PATH", "notes.gguf")
     monkeypatch.setattr(local_model, "_client", local_model.LocalClient(llama))
     monkeypatch.setitem(sys.modules, "groq", None)
-    [result] = run_checks("Worked on it", LLM_STYLE)
-    assert result.status == FAIL and llama.calls[0]["response_format"]["schema"] == local_model.ANSWER_SCHEMA
+    rules = [*LLM_STYLE.rules, {"id": "hours", "check": "working_hours"}]
+    ai, basic = run_checks("Worked on it", Style(id="t", name="Test", rules=rules))
+    assert ai.status == SKIP and "local model" in ai.message and not llama.calls
+    assert basic.status != SKIP  # the other checks still run
+    # a model chosen by name is still asked
+    [result] = run_checks("Worked on it", LLM_STYLE, model=local_model.MODEL_ID)
+    assert result.status == FAIL and llama.calls
 
 
 @pytest.mark.parametrize(
