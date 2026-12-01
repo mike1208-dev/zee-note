@@ -192,12 +192,15 @@ run on our own server.
    choose **Runtime → Change runtime type → T4 GPU**, and run the cells from top to bottom.
 3. **Scoring:** the app's own code scores the model before and after training:
    `python -m training.score_notes --name <name> --gguf <model file>`, or `--groq <model>`.
+   Then `python -m training.compare_models untrained trained groq-20b --trained trained --cloud groq-20b` puts the
+   scores side by side and checks the goals below on the made-up notes. Notes written by hand decide the default model.
 4. **In the app:** in `.env`, set `LOCAL_MODEL_REPO` and `LOCAL_MODEL_FILE` (the private repository and the GGUF file the
    notebook printed), `LOCAL_MODEL_LABEL` and `HF_TOKEN`, or `LOCAL_MODEL_PATH` for a file on this computer, and restart the
    API. The web app then writes reports with the trained model, with the short prompt it learned, and nothing is sent to
    Groq. AI rule checks are off with it, because it isn't trained for them yet; the other checks still run. The model loads
    on the first report and answers one question at a time. On a CPU, the q4 file (`llama_model_quantize` from the q8 one)
-   is about twice as fast as q8, with almost the same scores.
+   is about twice as fast as q8, with almost the same scores. On notes written by hand it still makes more mistakes than
+   Groq (#9), so the team keeps Groq (no `LOCAL_MODEL_*` in `.env`) until it is trained on more real styles of notes.
 
 | Goal | Value |
 | --- | --- |
