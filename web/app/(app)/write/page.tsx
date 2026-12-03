@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { api, type Checked, type Layout, type MySettings, type RuleResult, type SavedTemplate, type Written } from "@/lib/api";
 import { copyReport } from "@/lib/copy";
+import { draftKey, loadDraft, removeDraft, saveDraft, today } from "@/lib/drafts";
 import { useSession } from "@/lib/session";
 import { Questions, answersAsNotes } from "@/components/Questions";
 import { RuleList } from "@/components/RuleList";
@@ -18,17 +19,13 @@ practiced the project presentation
 today: issue 97 chore add validation to the password reset form
 blocker: waiting for QA validation on staging`;
 
-const today = () => new Date().toLocaleDateString("sv"); // YYYY-MM-DD in this computer's time zone
-
 type Rendered = { text: string; html: string; slack: string };
 
 type Field = "reviewer" | "day" | "done" | "plan" | "repo" | "greeting";
 const REPO = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/?$/; // as REPO in api/main.py
 
-// What a person was doing in each team, so switching teams or pages loses nothing. Kept in memory only:
-// reloading the page starts again from empty
+// What a person was doing in each team, so switching teams or pages, or reloading the page, loses nothing (lib/drafts.ts)
 type Draft = { notes: string; asked: Written | null; answers: Record<string, string>; written: Written | null; checked: Checked | null; text: string; rendered: Rendered | null };
-const drafts = new Map<string, Draft>();
 
 // The AI rules that look at the same thing as a question (as SAME_POINT in views/points.py)
 const SAME_POINT: Record<string, string> = { status_or_result: "What is the status", concrete_tasks: "What exactly", terms_explained: "A reader who", real_blockers: "Do you have any blockers" };
@@ -100,8 +97,8 @@ export default function WritePage() {
       .catch((e) => !stale && setError(e.message));
     setLayout(null);
     api<SavedTemplate>(`/teams/${team.id}/template`).then((data) => !stale && setLayout(data.layout)).catch(() => {});
-    const key = `zeenote-draft-${me.email}-${team.id}`;
-    const saved = drafts.get(key);
+    const key = draftKey(me.email, team.id);
+    const saved = loadDraft<Draft>(key);
     setNotes(saved?.notes ?? "");
     setAsked(saved?.asked ?? null);
     setAnswers(saved?.answers ?? {});
@@ -117,9 +114,11 @@ export default function WritePage() {
     };
   }, [team, me.email]);
 
-  // Saved only once the team's own draft is shown, so one team's work is never kept as another's
+  // Saved only once the team's own draft is shown, so one team's work is never kept as another's. An empty page keeps none
   useEffect(() => {
-    if (team && draftOf === `zeenote-draft-${me.email}-${team.id}`) drafts.set(draftOf, { notes, asked, answers, written, checked, text, rendered });
+    if (!team || draftOf !== draftKey(me.email, team.id)) return;
+    if (notes || asked || written) saveDraft<Draft>(draftOf, { notes, asked, answers, written, checked, text, rendered });
+    else removeDraft(draftOf);
   }, [team, me.email, draftOf, notes, asked, answers, written, checked, text, rendered]);
 
   // The preview follows the edits, a moment after typing stops
@@ -250,6 +249,7 @@ export default function WritePage() {
     const copied = await copyReport({ text, html: fresh?.html, slack: fresh?.slack });
     try {
       const { replaced } = await api<{ replaced: boolean }>("/reports", { body: { team_id: team!.id, day: written!.day, notes: written!.notes, text } }); // with the answers, for the day it was written for
+      removeDraft(draftOf); // it's in My reports now. The page keeps it until another page or a reload
       const kept = replaced ? "This day's report in My reports is updated." : "It's saved in My reports.";
       setToast(copied ? `Copied. Paste it into Slack. ${kept}` : `${kept} This browser didn't allow copying, so copy it from Edit.`);
     } catch (e) {
@@ -257,6 +257,19 @@ export default function WritePage() {
     } finally {
       setSaving(false);
     }
+  }
+
+  // Starts again from empty notes. The report settings stay
+  function clearDraft() {
+    setNotes("");
+    setAsked(null);
+    setAnswers({});
+    setWritten(null);
+    setChecked(null);
+    setText("");
+    setRendered(null);
+    setTab("preview");
+    setError("");
   }
 
   const edited = written !== null && text !== written.text;
@@ -299,6 +312,11 @@ export default function WritePage() {
                   <button type="button" className="btn sm accent" onClick={() => setNotes(SAMPLE)} disabled={writing}>
                     <Icon name="sparkle" size={14} /> Try sample notes
                   </button>
+                  {(notes || asked || written) && (
+                    <button type="button" className="btn sm ghost" onClick={clearDraft} disabled={writing}>
+                      <Icon name="trash" size={14} /> Clear
+                    </button>
+                  )}
                   <span className="faint small">{notes.length.toLocaleString("en-US")} / 8,000</span>
                 </div>
                 <button className="btn main" disabled={writing || !notes.trim()}>
