@@ -230,9 +230,12 @@ details summary { cursor: pointer; }
 @media (max-width: 960px) { .scrim { display: block; position: fixed; inset: 0; z-index: 15; background: rgb(0 0 0 / .35); } }
 .btn.danger { color: var(--bad); }
 .btn.danger:hover { background: var(--bad-soft); color: var(--bad); }
-.btn.danger-solid { background: var(--bad); border-color: var(--bad); color: #fff; }
+.btn.danger-solid { background: var(--bad); border-color: var(--bad); color: var(--bg); }
 .btn.danger-solid:hover { filter: brightness(1.07); background: var(--bad); }
 .confirm { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 6px 6px 6px 12px; border: 1px solid color-mix(in srgb, var(--bad) 35%, var(--line)); border-radius: 10px; background: var(--bad-soft); font-size: 13px; }
+/* in a card's header, on one line beside the title */
+.card-head .confirm { flex: none; flex-wrap: nowrap; white-space: nowrap; padding: 4px 4px 4px 12px; }
+@media (max-width: 560px) { .card-head:has(.confirm) { flex-wrap: wrap; } }
 .btn.accent { background: var(--main-soft); border-color: color-mix(in srgb, var(--main) 30%, transparent); color: var(--main); box-shadow: none; }
 .btn.accent:hover { background: var(--main-soft); border-color: var(--main); }
 .theme { display: grid; grid-template-columns: repeat(3, 1fr); margin: 8px 0 6px; }

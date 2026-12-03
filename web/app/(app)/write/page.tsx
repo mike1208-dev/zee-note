@@ -79,6 +79,8 @@ export default function WritePage() {
   const [problems, setProblems] = useState<Partial<Record<Field, string>>>({});
   const [layout, setLayout] = useState<Layout | null>(null); // the team's format: which settings its reports use
   const [saving, setSaving] = useState(false);
+  const [confirmingClear, setConfirmingClear] = useState(false);
+  const clearButton = useRef<HTMLButtonElement>(null);
   // the team on screen now: a reply for a team that's no longer chosen is dropped, so it never shows under another team
   const teamNow = useRef<number | undefined>(undefined);
   teamNow.current = team?.id;
@@ -108,6 +110,7 @@ export default function WritePage() {
     setRendered(saved?.rendered ?? null);
     setTab("preview");
     setError("");
+    setConfirmingClear(false);
     setDraftOf(key);
     return () => {
       stale = true;
@@ -259,8 +262,14 @@ export default function WritePage() {
     }
   }
 
-  // Starts again from empty notes. The report settings stay
+  function cancelClear() {
+    setConfirmingClear(false);
+    setTimeout(() => clearButton.current?.focus()); // back where the person was, once the button is shown again
+  }
+
+  // Starts again from empty notes, once the person said yes. The report settings stay
   function clearDraft() {
+    setConfirmingClear(false);
     setNotes("");
     setAsked(null);
     setAnswers({});
@@ -304,6 +313,23 @@ export default function WritePage() {
                     <p className="soft small">What you did, what you&apos;ll do, and any blockers. Any order is fine.</p>
                   </div>
                 </div>
+                {(notes || asked || written) && !confirmingClear && (
+                  <button ref={clearButton} type="button" className="btn sm ghost" onClick={() => setConfirmingClear(true)} disabled={writing}>
+                    <Icon name="trash" size={14} /> Clear
+                  </button>
+                )}
+                {/* asked in the page, not in the browser's own box, as Delete on a report */}
+                {(notes || asked || written) && confirmingClear && (
+                  <div className="confirm" role="alert">
+                    <span>Clear everything?</span>
+                    <button type="button" className="btn sm" onClick={cancelClear} autoFocus>
+                      Cancel
+                    </button>
+                    <button type="button" className="btn sm danger-solid" onClick={clearDraft}>
+                      Clear
+                    </button>
+                  </div>
+                )}
               </div>
               <textarea rows={8} value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="e.g. fixed issue 95, pr 102 merged…" disabled={writing} aria-label="Your notes" />
               <div className="card-foot">
@@ -312,11 +338,6 @@ export default function WritePage() {
                   <button type="button" className="btn sm accent" onClick={() => setNotes(SAMPLE)} disabled={writing}>
                     <Icon name="sparkle" size={14} /> Try sample notes
                   </button>
-                  {(notes || asked || written) && (
-                    <button type="button" className="btn sm ghost" onClick={clearDraft} disabled={writing}>
-                      <Icon name="trash" size={14} /> Clear
-                    </button>
-                  )}
                   <span className="faint small">{notes.length.toLocaleString("en-US")} / 8,000</span>
                 </div>
                 <button className="btn main" disabled={writing || !notes.trim()}>
