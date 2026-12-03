@@ -5,7 +5,8 @@ export const TOKEN = "zeenote-token";
 export type Role = "Owner" | "Manager" | "Member";
 export type Team = { id: number; name: string; role: Role };
 export type Me = { email: string; name: string; owner: boolean; admin: boolean; teams: Team[]; company: string };
-export type RuleResult = { id: string; title: string; status: "PASS" | "FAIL" | "WARN" | "SKIP" };
+// message: why it failed or wasn't checked; where: the text it's about
+export type RuleResult = { id: string; title: string; status: "PASS" | "FAIL" | "WARN" | "SKIP"; message?: string; where?: string };
 export type Ask = { ask: string; items: string[] };
 export type Checked = { html: string; slack: string; points: string[]; asks: Ask[]; rules: RuleResult[]; summary: string };
 export type Written = Checked & { notes: string; day: string; text: string; questions: string[] };
@@ -50,18 +51,29 @@ export function setToken(token: string) {
   }
 }
 
-export async function api<T>(path: string, options: { method?: string; body?: unknown } = {}): Promise<T> {
+const TOO_LONG = "It took too long, maybe because the AI is slow right now. Your notes are kept, so try again.";
+
+// timeout: in milliseconds, for the calls that wait for the AI
+export async function api<T>(path: string, options: { method?: string; body?: unknown; timeout?: number } = {}): Promise<T> {
+  const stop = new AbortController();
+  const timer = options.timeout ? setTimeout(() => stop.abort(), options.timeout) : undefined;
   let response: Response;
+  let data: any; // the API's JSON, of any shape
   try {
     response = await fetch(`/api${path}`, {
       method: options.method ?? (options.body === undefined ? "GET" : "POST"),
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${getToken()}` },
       body: options.body === undefined ? undefined : JSON.stringify(options.body),
+      signal: stop.signal,
     });
+    data = await response.json().catch(() => null);
   } catch {
-    throw new ApiError("Can't reach the ZeeNote API. Is it running?", 0);
+    throw new ApiError(stop.signal.aborted ? TOO_LONG : "Can't reach the ZeeNote API. Is it running?", stop.signal.aborted ? 408 : 0);
+  } finally {
+    clearTimeout(timer);
   }
-  const data = await response.json().catch(() => null);
+  // a gateway that gave up waiting: 504, or 524 from a Cloudflare tunnel after about 100 seconds
+  if (response.status === 504 || response.status === 524) throw new ApiError(TOO_LONG, response.status);
   if (response.status === 401 && path !== "/login" && typeof window !== "undefined") {
     // signed out, maybe in another tab: back to signing in, from any page
     setToken("");

@@ -7,7 +7,7 @@ import { copyReport } from "@/lib/copy";
 import { useSession } from "@/lib/session";
 import { Questions, answersAsNotes } from "@/components/Questions";
 import { RuleList } from "@/components/RuleList";
-import { Spinner } from "@/components/Spinner";
+import { Waiting, WaitingLine } from "@/components/Waiting";
 import { Icon } from "@/components/Icon";
 import { Select } from "@/components/Select";
 import { PageHead } from "@/components/Shell";
@@ -17,6 +17,9 @@ issue 96 feat send an email when the password is reset, pr 101 in review
 practiced the project presentation
 today: issue 97 chore add validation to the password reset form
 blocker: waiting for QA validation on staging`;
+
+// A little under the 120 seconds Next waits for the API (next.config.ts), so the page can say what happened
+const AI_TIMEOUT = 115_000;
 
 const today = () => new Date().toLocaleDateString("sv"); // YYYY-MM-DD in this computer's time zone
 
@@ -69,6 +72,7 @@ export default function WritePage() {
   const [busy, setBusy] = useState<"" | "checking" | "writing">("");
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState("");
+  const [failed, setFailed] = useState<"" | "checking" | "writing">(""); // the step the error is from
   const [asked, setAsked] = useState<Written | null>(null); // the check of the notes, while its questions are open
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [draftOf, setDraftOf] = useState(""); // the team whose draft the page shows
@@ -111,6 +115,7 @@ export default function WritePage() {
     setRendered(saved?.rendered ?? null);
     setTab("preview");
     setError("");
+    setFailed("");
     setDraftOf(key);
     return () => {
       stale = true;
@@ -177,19 +182,27 @@ export default function WritePage() {
   const field = (name: Field) => ({ id: `field-${name}`, "aria-invalid": Boolean(problems[name]), "aria-describedby": problems[name] ? `problem-${name}` : undefined });
   const problem = (name: Field) => problems[name] && <span id={`problem-${name}`} className="field-problem">{problems[name]}</span>;
 
+  // What failed, so Try again does it again. The notes, questions and answers stay
+  function fail(step: "checking" | "writing", error: Error) {
+    setError(error.message);
+    setFailed(step);
+  }
+
   async function writeReport(answered: string[], check_ai: boolean) {
     const number = (value: string) => (value === "" ? null : Number(value));
     return api<Written>("/reports/write", {
       body: { team_id: team!.id, notes, answers: answered, day, first_section: firstSection, done_hours: number(hours[0]), plan_hours: number(hours[1]), ...mine, check_ai },
+      timeout: AI_TIMEOUT,
     });
   }
 
   // First the notes are checked. With nothing to ask, the report is ready; otherwise the questions come first
-  async function checkNotes(event: React.FormEvent) {
-    event.preventDefault();
+  async function checkNotes(event?: React.FormEvent) {
+    event?.preventDefault();
     if (!settingsOk()) return;
     setBusy("checking");
     setError("");
+    setFailed("");
     setWritten(null);
     setChecked(null);
     const forTeam = team!.id;
@@ -206,7 +219,7 @@ export default function WritePage() {
           card?.querySelector<HTMLElement>("input, [role=combobox]")?.focus({ preventScroll: true });
         });
     } catch (e) {
-      if (teamNow.current === forTeam) setError((e as Error).message);
+      if (teamNow.current === forTeam) fail("checking", e as Error);
     } finally {
       setBusy("");
     }
@@ -216,6 +229,7 @@ export default function WritePage() {
     if (!settingsOk()) return;
     setBusy("writing");
     setError("");
+    setFailed("");
     setWritten(null);
     setChecked(null);
     const forTeam = team!.id;
@@ -223,7 +237,7 @@ export default function WritePage() {
       const result = await writeReport(answersAsNotes(asked!.asks, answers), false);
       if (teamNow.current === forTeam) show(withEarlierRules(result, asked!));
     } catch (e) {
-      if (teamNow.current === forTeam) setError((e as Error).message);
+      if (teamNow.current === forTeam) fail("writing", e as Error);
     } finally {
       setBusy("");
     }
@@ -233,8 +247,12 @@ export default function WritePage() {
     setChecking(true);
     const forTeam = team!.id;
     try {
-      const result = await api<Checked>("/reports/check", { body: { team_id: forTeam, text, questions: written!.questions } });
-      if (teamNow.current === forTeam) setChecked(result);
+      const result = await api<Checked>("/reports/check", { body: { team_id: forTeam, text, questions: written!.questions }, timeout: AI_TIMEOUT });
+      if (teamNow.current !== forTeam) return;
+      // a rule the edits broke opens the rule list, which says why
+      const problem = (rule: RuleResult) => rule.status === "FAIL" || rule.status === "WARN";
+      if (result.rules.some((rule) => problem(rule) && !checked?.rules.some((old) => old.id === rule.id && problem(old)))) setShowRules(true);
+      setChecked(result);
     } catch (e) {
       if (teamNow.current === forTeam) setToast((e as Error).message);
     } finally {
@@ -337,11 +355,18 @@ export default function WritePage() {
               </div>
               {error && (
                 <div className="card-body">
-                  <p className="notice bad" role="alert">{error}</p>
+                  <div className="notice bad row" role="alert" style={{ justifyContent: "space-between", gap: 12 }}>
+                    <span>{error}</span>
+                    {failed && (
+                      <button type="button" className="btn sm" onClick={() => (failed === "checking" ? checkNotes() : writeWithAnswers())}>
+                        <Icon name="refresh" size={14} /> Try again
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
-              {busy === "checking" && <div className="empty"><Spinner />Checking your notes…</div>}
-              {busy === "writing" && <div className="empty"><Spinner />Writing your daily report…</div>}
+              {busy === "checking" && <Waiting title="Checking your notes…" doing="ZeeNote sorts your notes, checks every fact against them, then checks the team's rules." />}
+              {busy === "writing" && <Waiting title="Writing your daily report…" doing="ZeeNote adds your answers and writes the report in your team's format." />}
               {!writing && !written && !error && (
                 <div className="empty">
                   <span className="icon-ring"><Icon name="file" size={20} /></span>
@@ -381,7 +406,8 @@ export default function WritePage() {
                       </div>
                     </div>
                   ) : (
-                    <textarea className="markdown" rows={18} value={text} onChange={(event) => setText(event.target.value)} aria-label="Daily report in Markdown" />
+                    // locked while it's checked, so the result is about the text on screen
+                    <textarea className="markdown" rows={18} value={text} onChange={(event) => setText(event.target.value)} disabled={checking} aria-label="Daily report in Markdown" />
                   )}
                   {toFill && <p className="error" style={{ padding: "0 20px 14px" }}>Fill in the parts in [brackets] before you post it.</p>}
                   {showRules && (
@@ -389,6 +415,7 @@ export default function WritePage() {
                       <RuleList rules={checked.rules} />
                     </div>
                   )}
+                  {checking && <WaitingLine title="Checking your edits…" usually="5–20 seconds" />}
                   <div className="card-foot">
                     {/* a button that looks like one, so it's clear the rules can be opened */}
                     <button type="button" className="btn sm rules-toggle" aria-expanded={showRules} aria-controls="rule-list" onClick={() => setShowRules(!showRules)}>

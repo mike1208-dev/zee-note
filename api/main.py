@@ -328,7 +328,11 @@ def create_app(db_path: Path = db.DB_PATH) -> FastAPI:
             **markup(text),
             "points": points,
             "asks": [split_point(point) for point in points],  # each item of a question, to answer on its own
-            "rules": [{"id": result.rule_id, "title": result.title, "status": result.status} for result in results],
+            # with the reason and the text it's about, so the page can say what to fix
+            "rules": [
+                {"id": result.rule_id, "title": result.title, "status": result.status, "message": result.message, "where": result.where}
+                for result in results
+            ],
             "summary": (f"{count(results, PASS)} of {len(results) - not_checked} rules passed" if len(results) > not_checked else "No rules checked")
             + (f", {not_checked} not checked" if not_checked else ""),
         }
