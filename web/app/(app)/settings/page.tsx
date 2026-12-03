@@ -1,10 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import { useSession } from "@/lib/session";
-import { Icon } from "@/components/Icon";
 import { PageHead } from "@/components/Shell";
+import { ToastMessage, useToast } from "@/components/Toast";
 import { TeamsAndPeople } from "@/components/TeamsAndPeople";
 
 // The owner's settings of the company: its name, and its teams and people
@@ -13,13 +13,7 @@ export default function SettingsPage() {
   const [name, setName] = useState(me.company);
   const [problem, setProblem] = useState("");
   const [busy, setBusy] = useState(false);
-  const [toast, setToast] = useState("");
-
-  useEffect(() => {
-    if (!toast) return;
-    const timer = setTimeout(() => setToast(""), 3500);
-    return () => clearTimeout(timer);
-  }, [toast]);
+  const [toast, setToast] = useToast(3500);
 
   async function save(event: React.FormEvent) {
     event.preventDefault();
@@ -29,7 +23,7 @@ export default function SettingsPage() {
       const saved = await api<{ name: string }>("/company", { method: "PUT", body: { name } });
       changeMe({ company: saved.name });
       setName(saved.name);
-      setToast("Saved. Everyone in the company sees the new name.");
+      setToast({ text: "Saved. Everyone in the company sees the new name." });
     } catch (e) {
       setProblem(e instanceof ApiError ? e.fields.name ?? e.message : (e as Error).message); // the API checks the name
     } finally {
@@ -64,9 +58,9 @@ export default function SettingsPage() {
             </button>
           </div>
         </form>
-        <TeamsAndPeople onDone={setToast} />
+        <TeamsAndPeople onDone={(text) => setToast({ text })} />
       </main>
-      {toast && <div className="toast" role="status"><Icon name="check" size={15} />{toast}</div>}
+      <ToastMessage toast={toast} onClose={() => setToast(null)} />
     </>
   );
 }
