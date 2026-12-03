@@ -58,7 +58,7 @@ export default function ReportsPage() {
                 const date = dateOf(row.day);
                 return (
                   <li key={row.id}>
-                    <Link href={`/reports/${row.id}`}>
+                    <Link href={`/reports/view?id=${row.id}`}>
                       <span className="date-tile" aria-hidden="true">
                         <small>{date.toLocaleDateString("en-US", { month: "short" })}</small>
                         <b>{date.getDate()}</b>

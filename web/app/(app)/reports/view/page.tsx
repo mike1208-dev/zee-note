@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useParams, useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { api, type Report } from "@/lib/api";
 import { copyReport } from "@/lib/copy";
 import { useSession } from "@/lib/session";
@@ -11,8 +11,18 @@ import { PageHead } from "@/components/Shell";
 import { Spinner } from "@/components/Spinner";
 import { ToastMessage, useToast } from "@/components/Toast";
 
+// /reports/view?id=42: the app is plain files (next.config.ts), with no page made in advance for each report, so the
+// number is in the address, which only the browser reads
 export default function ReportPage() {
-  const { id } = useParams<{ id: string }>();
+  return (
+    <Suspense>
+      <OneReport />
+    </Suspense>
+  );
+}
+
+function OneReport() {
+  const id = useSearchParams().get("id") ?? "";
   const { me } = useSession();
   const [report, setReport] = useState<Report | null>(null);
   const [error, setError] = useState("");
@@ -28,6 +38,7 @@ export default function ReportPage() {
   }
 
   useEffect(() => {
+    if (!/^\d+$/.test(id)) return setError("This report doesn't exist.");
     api<Report>(`/reports/${id}`).then(setReport).catch((e) => setError(e.message));
   }, [id]);
 

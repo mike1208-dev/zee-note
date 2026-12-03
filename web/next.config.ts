@@ -1,14 +1,9 @@
 import type { NextConfig } from "next";
 
-// The browser calls /api on this app, and Next passes it on to the ZeeNote API, so no CORS setup is needed
-const API_URL = process.env.ZEENOTE_API_URL ?? "http://127.0.0.1:8000";
-
+// Plain files in out/, for Cloudflare Pages: every page runs in the browser, which calls the API itself
+// (NEXT_PUBLIC_API_URL, lib/api.ts). The API lets only the web app's own addresses call it (ZEENOTE_WEB_ORIGINS)
 const nextConfig: NextConfig = {
-  // writing a report and checking its AI rules can take a while, more than the 30 seconds Next waits by default
-  experimental: { proxyTimeout: 120_000 },
-  async rewrites() {
-    return [{ source: "/api/:path*", destination: `${API_URL}/api/:path*` }];
-  },
+  output: "export",
 };
 
 export default nextConfig;

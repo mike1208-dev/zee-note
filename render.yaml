@@ -1,0 +1,28 @@
+# The API on Render (a Blueprint, see DEPLOY.md): Render -> New -> Blueprint, and choose this repository. The secrets (sync: false) are
+# asked for once in Render's dashboard and never kept here. The web app is plain files on Cloudflare Pages
+services:
+  - type: web
+    name: zeenote-api
+    runtime: python
+    region: singapore # next to the Supabase database
+    plan: starter # always on; the free plan sleeps after 15 minutes and has too little memory for the local model
+    branch: main
+    numInstances: 1 # the sign-in limit is kept in the API's memory
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn api.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.11
+      - key: ZEENOTE_PROXIES # Render's own proxy: the browser calls the API directly
+        value: "1"
+      - key: ZEENOTE_WEB_ORIGINS # the web app's addresses, e.g. https://zeenote.pages.dev,https://*.zeenote.pages.dev
+        sync: false
+      - key: DATABASE_URL # Supabase -> Connect -> Session pooler, with the database password
+        sync: false
+      - key: ZEENOTE_PASSWORD
+        sync: false
+      - key: ZEENOTE_ADMIN_PASSWORD
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
