@@ -13,6 +13,8 @@ huggingface-hub==2.4.0    # downloads the local model
 httpx==0.28.1          # Supabase REST API (rule database)
 fastapi==0.165.0       # the web app's API (api/)
 uvicorn==0.54.0        # runs the API
+psycopg[binary]==3.2.9 # the API's Postgres database
+psycopg-pool==3.2.6    # keeps its connections open
 pydantic==2.14.4       # checks what the API is sent (api/main.py uses it directly)
 regex==2024.11.6       # runs the teams' own patterns with a time limit
 pdfplumber==0.11.10    # read .pdf

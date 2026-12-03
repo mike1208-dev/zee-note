@@ -59,13 +59,14 @@ ZeeNote asks: *Practiced the project presentation: what is the status (Done or I
 | Part | Built with |
 | --- | --- |
 | Web app | Next.js 16, React 19, TypeScript (`web/`) |
-| API | FastAPI, SQLite (`api/`) |
+| API | FastAPI, Postgres (`api/`): Supabase for the team, a local one for working on the app |
 | Report writer and checks | Python (`checker/`) |
 | AI | Our own model trained with LoRA in Google Colab (`training/`), run in the app with llama.cpp; [Groq](https://console.groq.com) without it |
 
 ## Quick start
 
-Needs **Python 3.11** and **Node.js 20.9 or newer**. The commands are for Windows (Command Prompt). In Git Bash, use
+Needs **Python 3.11**, **Node.js 20.9 or newer** and **PostgreSQL** (15 or newer; on Windows, the installer from
+https://www.postgresql.org/download/windows/). The commands are for Windows (Command Prompt). In Git Bash, use
 forward slashes (`.venv/Scripts/python`) and `cp`; on macOS or Linux use `source .venv/bin/activate` and `cp`.
 
 ```cmd
@@ -83,6 +84,18 @@ In `.env`, put a Groq key after `GROQ_API_KEY=` (free key: https://console.groq.
 characters or more after `ZEENOTE_PASSWORD=`, without common words such as `password` or `123456` (the API doesn't
 start without one), and a different one for the ZeeNote admin
 after `ZEENOTE_ADMIN_PASSWORD=`. **Never commit `.env` or share a key.**
+
+Make an empty database (`psql` asks for the password you chose when installing PostgreSQL):
+
+```cmd
+psql -U postgres -c "create database zeenote"
+```
+
+and put its address in `.env`:
+
+```text
+DATABASE_URL=postgresql://postgres:<your password>@localhost:5432/zeenote
+```
 
 Run the API and the web app, each in its own window:
 
@@ -105,8 +118,12 @@ except the ZeeNote admin, who signs in only with `ZEENOTE_ADMIN_PASSWORD`.
 | `mike@zeenote.ai` | Team member of two teams | Write reports, see their own reports |
 | `admin@zeenote.ai` | ZeeNote admin | Every company's numbers, never its reports; adding a company |
 
-The sample companies are made the first time the API starts, in `data/zeenote.db`. To start again from nothing, stop the
-API and delete that file.
+The API makes its tables and the sample companies the first time it starts. To start again from nothing, stop the
+API, then `psql -U postgres -c "drop database zeenote"` and `create database zeenote` again.
+
+**Changing the tables:** add a new numbered file to `api/migrations/`, such as `002_add_report_notes.sql`. The API
+applies each file once, in order, when it starts, and keeps the done ones in `schema_migrations`. Never edit a file
+that is already merged: the databases that ran it won't run it again.
 
 ### Share it for a trial
 
@@ -148,7 +165,7 @@ Limits to know:
 | `web/app/` | The pages: sign in, Write report, My reports, Template and rules, Settings, the admin overview |
 | `web/components/`, `web/lib/` | Shared parts (menu, dropdown, questions, theme switch) and the API client and session |
 | `api/main.py` | The API: sign-in, companies, teams and people, templates and rules, writing and saving reports |
-| `api/db.py` | The SQLite database and the sample companies |
+| `api/db.py`, `api/migrations/` | The Postgres connection, the tables (numbered SQL files) and the sample companies |
 | `checker/writer.py` | Asks the AI for the fields, checks them against the notes, asks about gaps, and writes the report |
 | `checker/statuses.py` | Finds which statuses and PR or issue numbers the notes support |
 | `checker/markup.py` | The report's Markdown as HTML (preview) and in Slack's format (copy) |
@@ -170,8 +187,11 @@ npm run type-check
 npm run build
 ```
 
+The API tests use `DATABASE_URL` from `.env` (see Quick start), and skip without it. Each test makes a schema of its
+own in that database and drops it after, so the app's own tables and data are never touched.
+
 GitHub Actions runs the same checks on every pull request and push to `develop` and `main`
-(`.github/workflows/ci.yml`). They need no API key or `.env`.
+(`.github/workflows/ci.yml`), with a Postgres of its own. They need no API key or `.env`.
 
 ## Report rules
 
