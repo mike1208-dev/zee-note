@@ -97,8 +97,13 @@ def no_ai(monkeypatch):
     monkeypatch.setattr(main, "extract", extract)
 
 
-def test_health_needs_no_sign_in(client):
+def test_health_needs_no_sign_in_and_no_connection_of_the_pool(client, monkeypatch):
+    monkeypatch.setattr(client.app.state.pool, "getconn", lambda *args, **kwargs: pytest.fail("the pool may be full"))
     assert client.get("/api/health").json() == {"ok": True}
+
+
+def test_the_routes_arent_listed_to_anyone(client):
+    assert [client.get(path).status_code for path in ("/docs", "/redoc", "/openapi.json")] == [404, 404, 404]
 
 
 def test_only_the_web_apps_own_addresses_may_call_it(database, monkeypatch):

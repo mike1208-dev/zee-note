@@ -300,7 +300,8 @@ async def lifespan(app: FastAPI):
 
 def create_app(url: str = db.DATABASE_URL) -> FastAPI:
     db.setup(url)
-    app = FastAPI(title="ZeeNote API", lifespan=lifespan)
+    # the API is public on Render, so it doesn't list its routes to anyone: no /docs, /redoc or /openapi.json
+    app = FastAPI(title="ZeeNote API", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.database_url = url
     # The web app is plain files on another address (Cloudflare Pages), so the browser asks first whether it may call
     app.add_middleware(
@@ -438,11 +439,13 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
         return {"token": token}
 
     @app.get("/api/health")
-    def health(conn: psycopg.Connection = Database):
+    def health():
         """
-        For the host (Render): the API runs and reaches its database. Says nothing else.
+        For the host (Render): the API runs and reaches its database. Says nothing else. With a short connection of its own,
+        not one of the pool, so it answers at once even while ten reports are being written.
         """
-        conn.execute("select 1")
+        with psycopg.connect(app.state.database_url, connect_timeout=3) as conn:
+            conn.execute("select 1")
         return {"ok": True}
 
     @app.post("/api/logout")
