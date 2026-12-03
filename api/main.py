@@ -5,25 +5,26 @@ and rules. The writer and the checks are the same code as the Streamlit app (che
 Run it with:  uvicorn api.main:app --reload
 """
 
-import json
 import os
 import re
 import secrets
-import sqlite3
 import threading
 import time
 from collections import defaultdict
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict
 from datetime import date
-from pathlib import Path
 from typing import Annotated, Literal
 
+import psycopg
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
+from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-load_dotenv()  # GROQ_API_KEY from .env, before the checker reads it
+load_dotenv()  # GROQ_API_KEY and DATABASE_URL from .env, before the checker and api/db.py read them
 
 from api import db  # noqa: E402
 from checker.markup import to_html, to_slack  # noqa: E402
@@ -40,6 +41,8 @@ MOST_TRIES, LOCK_SECONDS = 10, 15 * 60  # wrong passwords for one email before i
 # Only behind a Cloudflare tunnel does Cloudflare's header name the person; without it anyone could send the header
 BEHIND_CLOUDFLARE = os.getenv("ZEENOTE_BEHIND_CLOUDFLARE", "").lower() in ("1", "true", "yes")
 LOCAL = {"127.0.0.1", "::1"}
+# A time as the web app reads it: in UTC, without the time zone, as SQLite gave it before
+UTC_TIME = "to_char({} at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS')"
 
 
 def markup(text: str) -> dict:
@@ -49,7 +52,30 @@ def markup(text: str) -> dict:
     return {"html": to_html(text), "slack": to_slack(text)}
 
 
-class Login(BaseModel):
+def has_nul(value) -> bool:
+    if isinstance(value, str):
+        return "\x00" in value
+    if isinstance(value, dict):
+        return any(has_nul(key) or has_nul(item) for key, item in value.items())
+    if isinstance(value, list):
+        return any(has_nul(item) for item in value)
+    return False
+
+
+class In(BaseModel):
+    """
+    What the web app sends. Postgres can't keep the hidden character NUL in text, so a request with one gets a 422, not a 500.
+    """
+
+    @model_validator(mode="before")
+    @classmethod
+    def no_nul(cls, data):
+        if has_nul(data):
+            raise ValueError("The text has a hidden character (NUL) that can't be saved. Remove it and try again.")
+        return data
+
+
+class Login(In):
     email: str
     password: str
 
@@ -68,7 +94,7 @@ def one_line(value: str) -> str:
     return " ".join(value.split())
 
 
-class WriteIn(BaseModel):
+class WriteIn(In):
     team_id: int
     notes: str = Field(max_length=10_000)  # the writer itself takes up to 8,000 and says so
     day: date
@@ -90,18 +116,18 @@ class WriteIn(BaseModel):
         return one_line(value)
 
 
-class CheckIn(BaseModel):
+class CheckIn(In):
     team_id: int
     text: str = Field(max_length=LONGEST_REPORT)
     questions: list[Answer] = Field([], max_length=50)
     check_ai: bool = True
 
 
-class TextIn(BaseModel):
+class TextIn(In):
     text: str = Field(max_length=LONGEST_REPORT)
 
 
-class ReportIn(BaseModel):
+class ReportIn(In):
     team_id: int
     day: date
     notes: str = Field("", max_length=12_000)  # the notes with the answers
@@ -110,14 +136,14 @@ class ReportIn(BaseModel):
     _day = field_validator("day")(near_today)
 
 
-class Rule(BaseModel, extra="allow"):
+class Rule(In, extra="allow"):
     id: str
     check: str
     title: str = ""
     enabled: bool = True
 
 
-class LayoutIn(BaseModel):
+class LayoutIn(In):
     """
     The team's format of the report: its section names and a few details. See Layout.
     """
@@ -164,7 +190,7 @@ def email_address(value: str, problem: str) -> str:
     return value
 
 
-class CompanyIn(BaseModel):
+class CompanyIn(In):
     name: str
 
     @field_validator("name")
@@ -188,7 +214,7 @@ class NewCompanyIn(CompanyIn):
         return email_address(email, "Write the owner's email, such as nora@northwind.ai.")
 
 
-class TeamIn(BaseModel):
+class TeamIn(In):
     name: str
 
     @field_validator("name")
@@ -197,7 +223,7 @@ class TeamIn(BaseModel):
         return plain_text(name, "Write the team's name, up to 40 characters.", 40)
 
 
-class MemberIn(BaseModel):
+class MemberIn(In):
     name: str
     email: str
     role: Literal["Manager", "Member"] = "Member"
@@ -220,11 +246,11 @@ def unique(message: str):
     """
     try:
         yield
-    except sqlite3.IntegrityError as e:
+    except psycopg.IntegrityError as e:
         raise HTTPException(422, message) from e
 
 
-class TemplateIn(BaseModel):
+class TemplateIn(In):
     rules: list[Rule]
     layout: LayoutIn = LayoutIn()
 
@@ -246,28 +272,38 @@ async def lifespan(app: FastAPI):
     if problem := db.password_problem():
         raise RuntimeError(problem)
     yield
+    app.state.pool.close()
 
 
-def create_app(db_path: Path = db.DB_PATH) -> FastAPI:
-    db.setup(db_path)
+def create_app(url: str = db.DATABASE_URL) -> FastAPI:
+    db.setup(url)
     app = FastAPI(title="ZeeNote API", lifespan=lifespan)
-    app.state.db_path = db_path
+    app.state.database_url = url
+    # Connections kept open, so a request doesn't wait for a new one. The calls that wait for the AI give theirs back first
+    app.state.pool = ConnectionPool(url, min_size=1, max_size=10, kwargs={"row_factory": dict_row}, open=True)
 
     def database(request: Request):
-        connection = db.connect(request.app.state.db_path)
-        try:
-            with connection:
-                yield connection
-        finally:
-            connection.close()
+        with request.app.state.pool.connection() as connection:  # committed at the end, or rolled back after an error
+            yield connection
 
     # "function": the changes are committed before the reply is sent, so a request right after it sees them
     Database = Depends(database, scope="function")
 
-    def signed_in(authorization: str = Header(""), conn: sqlite3.Connection = Database) -> sqlite3.Row:
+    def signed_in(authorization: str = Header(""), conn: psycopg.Connection = Database) -> dict:
+        return user_of(conn, authorization)
+
+    def signed_in_briefly(authorization: str = Header("")) -> dict:
+        """
+        For the calls that wait for the AI, up to two minutes: the connection goes back to the pool at once, so ten
+        reports written at the same time don't keep everyone else from signing in.
+        """
+        with app.state.pool.connection() as conn:
+            return user_of(conn, authorization)
+
+    def user_of(conn, authorization: str) -> dict:
         token = authorization.removeprefix("Bearer ").strip()
         user = conn.execute(
-            "select users.* from sessions join users using (email) where token = ? and sessions.created_at > datetime('now', ?)", (token, f"-{SESSION_DAYS} days")
+            "select users.* from sessions join users using (email) where token = %s and sessions.created_at > now() - make_interval(days => %s)", (token, SESSION_DAYS)
         ).fetchone()
         if not token or not user:
             raise HTTPException(401, "Please sign in again.")
@@ -278,11 +314,11 @@ def create_app(db_path: Path = db.DB_PATH) -> FastAPI:
         Owner, Manager or Member for this team, or "" when the person isn't in it. A team of another company doesn't
         exist for them, so nothing shows that it's there.
         """
-        if not conn.execute("select 1 from teams where id = ? and company_id = ?", (team_id, user["company_id"])).fetchone():
+        if not conn.execute("select 1 from teams where id = %s and company_id = %s", (team_id, user["company_id"])).fetchone():
             raise HTTPException(404, "This team doesn't exist.")
         if user["owner"]:
             return "Owner"
-        row = conn.execute("select role from members where team_id = ? and email = ?", (team_id, user["email"])).fetchone()
+        row = conn.execute("select role from members where team_id = %s and email = %s", (team_id, user["email"])).fetchone()
         return row["role"] if row else ""
 
     def teams_of(conn, user) -> list[dict]:
@@ -291,10 +327,10 @@ def create_app(db_path: Path = db.DB_PATH) -> FastAPI:
         teams of their own company, so a membership that crosses companies shows nothing.
         """
         if user["owner"]:
-            rows = conn.execute("select id, name, 'Owner' as role from teams where company_id = ? order by id", (user["company_id"],))
+            rows = conn.execute("select id, name, 'Owner' as role from teams where company_id = %s order by id", (user["company_id"],))
         else:
             rows = conn.execute(
-                "select teams.id, teams.name, members.role from members join teams on teams.id = team_id where email = ? and teams.company_id = ? order by teams.id",
+                "select teams.id, teams.name, members.role from members join teams on teams.id = team_id where email = %s and teams.company_id = %s order by teams.id",
                 (user["email"], user["company_id"]),
             )
         return [dict(row) for row in rows]
@@ -304,7 +340,7 @@ def create_app(db_path: Path = db.DB_PATH) -> FastAPI:
             raise HTTPException(403, "Only the company's owner can change its teams.")
 
     def people_of(conn, team_id: int) -> list[dict]:
-        rows = conn.execute("select email, name, role from members join users using (email) where team_id = ? order by role, name", (team_id,))
+        rows = conn.execute("select email, name, role from members join users using (email) where team_id = %s order by role, name", (team_id,))
         return [dict(row) for row in rows]
 
     def in_team(conn, user, team_id: int) -> None:
@@ -312,7 +348,7 @@ def create_app(db_path: Path = db.DB_PATH) -> FastAPI:
             raise HTTPException(403, "You aren't in this team.")
 
     def template(conn, team_id: int) -> dict:
-        data = json.loads(conn.execute("select data from templates where team_id = ?", (team_id,)).fetchone()["data"])
+        data = conn.execute("select data from templates where team_id = %s", (team_id,)).fetchone()["data"]
         # an older template has no format yet, and the settings that each person has now
         return {"rules": data["rules"], "layout": {**asdict(Layout()), **data.get("layout", {})}}
 
@@ -343,7 +379,7 @@ def create_app(db_path: Path = db.DB_PATH) -> FastAPI:
     failures_lock = threading.Lock()
 
     @app.post("/api/login")
-    def login(body: Login, request: Request, conn: sqlite3.Connection = Database):
+    def login(body: Login, request: Request, conn: psycopg.Connection = Database):
         email = body.email.strip().lower()
         where = request.client.host if request.client else ""
         # behind the Cloudflare tunnel everyone comes from this computer, so Cloudflare's own header names the person.
@@ -355,7 +391,7 @@ def create_app(db_path: Path = db.DB_PATH) -> FastAPI:
             recent = [moment for moment in failures.get(key, []) if now - moment < LOCK_SECONDS]
             if len(recent) >= MOST_TRIES:
                 raise HTTPException(429, "Too many wrong passwords. Wait 15 minutes and try again.")
-        user = conn.execute("select * from users where email = ?", (email,)).fetchone()
+        user = conn.execute("select * from users where email = %s", (email,)).fetchone()
         password = db.ADMIN_PASSWORD if user and user["admin"] else db.FAKE_PASSWORD
         if user and user["admin"] and (not password or password == db.FAKE_PASSWORD):
             raise HTTPException(401, "The ZeeNote admin signs in only with its own password, set as ZEENOTE_ADMIN_PASSWORD in .env.")
@@ -369,92 +405,92 @@ def create_app(db_path: Path = db.DB_PATH) -> FastAPI:
             raise HTTPException(401, "Wrong email or password.")
         with failures_lock:
             failures.pop(key, None)
-        conn.execute("delete from sessions where created_at <= datetime('now', ?)", (f"-{SESSION_DAYS} days",))  # old sign-ins
-        conn.execute("update users set signed_in_at = datetime('now') where email = ?", (email,))
+        conn.execute("delete from sessions where created_at <= now() - make_interval(days => %s)", (SESSION_DAYS,))  # old sign-ins
+        conn.execute("update users set signed_in_at = now() where email = %s", (email,))
         token = secrets.token_urlsafe(32)
-        conn.execute("insert into sessions (token, email) values (?, ?)", (token, user["email"]))
+        conn.execute("insert into sessions (token, email) values (%s, %s)", (token, user["email"]))
         return {"token": token}
 
     @app.post("/api/logout")
-    def logout(authorization: str = Header(""), conn: sqlite3.Connection = Database):
-        conn.execute("delete from sessions where token = ?", (authorization.removeprefix("Bearer ").strip(),))
+    def logout(authorization: str = Header(""), conn: psycopg.Connection = Database):
+        conn.execute("delete from sessions where token = %s", (authorization.removeprefix("Bearer ").strip(),))
         return {"ok": True}
 
     @app.get("/api/me")
-    def me(user=Depends(signed_in), conn: sqlite3.Connection = Database):
-        company = conn.execute("select name from companies where id = ?", (user["company_id"],)).fetchone()
+    def me(user=Depends(signed_in), conn: psycopg.Connection = Database):
+        company = conn.execute("select name from companies where id = %s", (user["company_id"],)).fetchone()
         return {
             "email": user["email"], "name": user["name"], "owner": bool(user["owner"]), "admin": bool(user["admin"]),
             "teams": teams_of(conn, user), "company": company["name"] if company else "",
         }
 
     @app.put("/api/company")
-    def rename_company(body: CompanyIn, user=Depends(signed_in), conn: sqlite3.Connection = Database):
+    def rename_company(body: CompanyIn, user=Depends(signed_in), conn: psycopg.Connection = Database):
         """
         Only the company's owner renames it. ZeeNote's admins see the name, but don't change it.
         """
         if not user["owner"]:
             raise HTTPException(403, "Only the company's owner can change its name.")
         taken = "Another company already has this name."
-        if conn.execute("select 1 from companies where name = ? collate nocase and id != ?", (body.name, user["company_id"])).fetchone():
+        if conn.execute("select 1 from companies where lower(name) = lower(%s) and id != %s", (body.name, user["company_id"])).fetchone():
             raise HTTPException(422, taken)
         with unique(taken):
-            conn.execute("update companies set name = ? where id = ?", (body.name, user["company_id"]))
+            conn.execute("update companies set name = %s where id = %s", (body.name, user["company_id"]))
         return {"name": body.name}
 
     @app.post("/api/teams")
-    def add_team(body: TeamIn, user=Depends(signed_in), conn: sqlite3.Connection = Database):
+    def add_team(body: TeamIn, user=Depends(signed_in), conn: psycopg.Connection = Database):
         """
         A new team of the owner's company, with the built-in template.
         """
         if not user["owner"]:
             raise HTTPException(403, "Only the company's owner can add teams.")
         taken = "Your company already has a team with this name."
-        if conn.execute("select 1 from teams where company_id = ? and name = ? collate nocase", (user["company_id"], body.name)).fetchone():
+        if conn.execute("select 1 from teams where company_id = %s and lower(name) = lower(%s)", (user["company_id"], body.name)).fetchone():
             raise HTTPException(422, taken)
         with unique(taken):
             team_id = db.add_team(conn, user["company_id"], body.name)
         return {"id": team_id, "name": body.name}
 
     @app.get("/api/teams/{team_id}/people")
-    def team_people(team_id: int, user=Depends(signed_in), conn: sqlite3.Connection = Database):
+    def team_people(team_id: int, user=Depends(signed_in), conn: psycopg.Connection = Database):
         owns_team(conn, user, team_id)
         return people_of(conn, team_id)
 
     @app.put("/api/teams/{team_id}/people")
-    def add_person(team_id: int, body: MemberIn, user=Depends(signed_in), conn: sqlite3.Connection = Database):
+    def add_person(team_id: int, body: MemberIn, user=Depends(signed_in), conn: psycopg.Connection = Database):
         """
         Adds someone to the team, or changes their role. Someone new joins the owner's company and signs in with the
         shared password of v1.
         """
         owns_team(conn, user, team_id)
-        person = conn.execute("select * from users where email = ?", (body.email,)).fetchone()
+        person = conn.execute("select * from users where email = %s", (body.email,)).fetchone()
         if person and (person["company_id"] != user["company_id"] or person["admin"]):
             raise HTTPException(422, "This email belongs to someone outside your company.")
         if person and person["owner"]:
             raise HTTPException(422, "The owner already sees every team.")
         if not person:
-            conn.execute("insert into users (email, name, company_id) values (?, ?, ?)", (body.email, body.name, user["company_id"]))
+            conn.execute("insert into users (email, name, company_id) values (%s, %s, %s)", (body.email, body.name, user["company_id"]))
         conn.execute(
-            "insert into members (team_id, email, role) values (?, ?, ?) on conflict (team_id, email) do update set role = excluded.role",
+            "insert into members (team_id, email, role) values (%s, %s, %s) on conflict (team_id, email) do update set role = excluded.role",
             (team_id, body.email, body.role),
         )
         return people_of(conn, team_id)
 
     @app.delete("/api/teams/{team_id}/people/{email}")
-    def remove_person(team_id: int, email: str, user=Depends(signed_in), conn: sqlite3.Connection = Database):
+    def remove_person(team_id: int, email: str, user=Depends(signed_in), conn: psycopg.Connection = Database):
         """
         Takes someone out of the team. Their reports and their place in the company stay.
         """
         owns_team(conn, user, team_id)
-        if not conn.execute("delete from members where team_id = ? and email = ?", (team_id, email.lower())).rowcount:
+        if "\x00" in email or not conn.execute("delete from members where team_id = %s and email = %s", (team_id, email.lower())).rowcount:
             raise HTTPException(404, "They aren't in this team.")
-        if not conn.execute("select 1 from members where email = ?", (email.lower(),)).fetchone():
-            conn.execute("delete from sessions where email = ?", (email.lower(),))  # in no team any more: signed out
+        if not conn.execute("select 1 from members where email = %s", (email.lower(),)).fetchone():
+            conn.execute("delete from sessions where email = %s", (email.lower(),))  # in no team any more: signed out
         return people_of(conn, team_id)
 
     @app.get("/api/console")
-    def console(user=Depends(signed_in), conn: sqlite3.Connection = Database):
+    def console(user=Depends(signed_in), conn: psycopg.Connection = Database):
         """
         ZeeNote's own overview, for its admins: numbers only, never a company's reports or notes.
         """
@@ -463,43 +499,45 @@ def create_app(db_path: Path = db.DB_PATH) -> FastAPI:
         rows = conn.execute(
             """
             select companies.id, companies.name,
-                (select group_concat(name, ', ') from users where company_id = companies.id and owner = 1) as owner,
+                (select string_agg(name, ', ') from users where company_id = companies.id and owner) as owner,
                 (select count(*) from users where company_id = companies.id) as people,
                 (select count(*) from teams where company_id = companies.id) as teams,
                 (select count(*) from reports join teams on teams.id = team_id where teams.company_id = companies.id) as reports,
                 (select count(*) from reports join teams on teams.id = team_id
-                    where teams.company_id = companies.id and date(reports.created_at) = date('now')) as reports_today
+                    where teams.company_id = companies.id and reports.created_at::date = current_date) as reports_today
             from companies order by companies.id
             """
         )
         return {"companies": [{**dict(row), "owner": row["owner"] or ""} for row in rows]}
 
     @app.post("/api/companies")
-    def add_company(body: NewCompanyIn, user=Depends(signed_in), conn: sqlite3.Connection = Database):
+    def add_company(body: NewCompanyIn, user=Depends(signed_in), conn: psycopg.Connection = Database):
         """
         A new company with its owner, added by a ZeeNote admin. The owner signs in with the shared password of v1.
         """
         if not user["admin"]:
             raise HTTPException(403, "Only ZeeNote admins can add a company.")
         name_taken, email_taken = "A company with this name already uses ZeeNote.", "Someone with this email already uses ZeeNote."
-        if conn.execute("select 1 from companies where name = ? collate nocase", (body.name,)).fetchone():
+        if conn.execute("select 1 from companies where lower(name) = lower(%s)", (body.name,)).fetchone():
             raise HTTPException(422, name_taken)
-        taken_by = conn.execute("select * from users where email = ?", (body.owner_email,)).fetchone()
+        taken_by = conn.execute("select * from users where email = %s", (body.owner_email,)).fetchone()
         if taken_by and (taken_by["owner"] or taken_by["admin"] or taken_by["signed_in_at"]):
             raise HTTPException(422, email_taken)
         if taken_by:  # added to a team by another company's owner, but never signed in: the address goes to its real owner
             for table in ("members", "settings", "sessions", "users"):
-                conn.execute(f"delete from {table} where email = ?", (body.owner_email,))
+                conn.execute(f"delete from {table} where email = %s", (body.owner_email,))
         with unique(name_taken):
-            company_id = conn.execute("insert into companies (name) values (?)", (body.name,)).lastrowid
+            company_id = conn.execute("insert into companies (name) values (%s) returning id", (body.name,)).fetchone()["id"]
         with unique(email_taken):
-            conn.execute("insert into users (email, name, company_id, owner) values (?, ?, ?, 1)", (body.owner_email, body.owner_name, company_id))
+            conn.execute("insert into users (email, name, company_id, owner) values (%s, %s, %s, true)", (body.owner_email, body.owner_name, company_id))
         return {"id": company_id, "name": body.name}
 
     @app.post("/api/reports/write")
-    def write(body: WriteIn, user=Depends(signed_in), conn: sqlite3.Connection = Database):
-        in_team(conn, user, body.team_id)
-        data = template(conn, body.team_id)
+    def write(body: WriteIn, user=Depends(signed_in_briefly)):
+        # a connection only to read and to save, not while the AI works
+        with app.state.pool.connection() as conn:
+            in_team(conn, user, body.team_id)
+            data = template(conn, body.team_id)
         repo, reviewer = body.repo.strip().rstrip("/"), body.reviewer.strip().lstrip("@")
         if repo and not REPO.fullmatch(repo):
             raise HTTPException(422, "Write a repo link such as https://github.com/acme/app, or leave it empty.")
@@ -516,17 +554,22 @@ def create_app(db_path: Path = db.DB_PATH) -> FastAPI:
         if terms := unknown_terms(draft, known):
             questions.append("A reader who isn't technical may not know: " + ", ".join(terms))
         result = {"notes": notes, "day": body.day.isoformat(), "text": text, "questions": questions, **checked(text, data, questions, body.check_ai, edited=False)}
-        # last, after the AI's work: writing locks the database until the reply
-        conn.execute("insert or replace into settings (email, team_id, data) values (?, ?, ?)", (user["email"], body.team_id, json.dumps(mine)))
+        with app.state.pool.connection() as conn:
+            conn.execute(
+                "insert into settings (email, team_id, data) values (%s, %s, %s) on conflict (email, team_id) do update set data = excluded.data",
+                (user["email"], body.team_id, Jsonb(mine)),
+            )
         return result
 
     @app.post("/api/reports/check")
-    def check(body: CheckIn, user=Depends(signed_in), conn: sqlite3.Connection = Database):
+    def check(body: CheckIn, user=Depends(signed_in_briefly)):
         """
         Checks an edited report again. The questions of the first check stay, unless the edits answered them.
         """
-        in_team(conn, user, body.team_id)
-        return checked(body.text, template(conn, body.team_id), body.questions, body.check_ai, edited=True)
+        with app.state.pool.connection() as conn:  # given back before the AI rules run
+            in_team(conn, user, body.team_id)
+            data = template(conn, body.team_id)
+        return checked(body.text, data, body.questions, body.check_ai, edited=True)
 
     @app.post("/api/template/preview")
     def preview(body: LayoutIn, user=Depends(signed_in)):
@@ -541,65 +584,67 @@ def create_app(db_path: Path = db.DB_PATH) -> FastAPI:
         return markup(body.text)
 
     @app.post("/api/reports")
-    def save(body: ReportIn, user=Depends(signed_in), conn: sqlite3.Connection = Database):
+    def save(body: ReportIn, user=Depends(signed_in), conn: psycopg.Connection = Database):
         in_team(conn, user, body.team_id)
         if not body.text.strip():
             raise HTTPException(422, "The report is empty.")
-        key = (user["email"], body.team_id, body.day.isoformat())
-        replaced = conn.execute("select 1 from reports where email = ? and team_id = ? and day = ?", key).fetchone() is not None
+        key = (user["email"], body.team_id, body.day)
+        replaced = conn.execute("select 1 from reports where email = %s and team_id = %s and day = %s", key).fetchone() is not None
         conn.execute(
-            "insert into reports (email, team_id, day, notes, text) values (?, ?, ?, ?, ?)"
-            " on conflict (email, team_id, day) do update set notes = excluded.notes, text = excluded.text, created_at = datetime('now')",
+            "insert into reports (email, team_id, day, notes, text) values (%s, %s, %s, %s, %s)"
+            " on conflict (email, team_id, day) do update set notes = excluded.notes, text = excluded.text, created_at = now()",
             (*key, body.notes, body.text),
         )
-        report_id = conn.execute("select id from reports where email = ? and team_id = ? and day = ?", key).fetchone()["id"]
+        report_id = conn.execute("select id from reports where email = %s and team_id = %s and day = %s", key).fetchone()["id"]
         return {"id": report_id, "replaced": replaced}
 
     @app.get("/api/reports")
-    def my_reports(user=Depends(signed_in), conn: sqlite3.Connection = Database):
+    def my_reports(user=Depends(signed_in), conn: psycopg.Connection = Database):
         rows = conn.execute(
-            "select reports.id, day, team_id, teams.name as team, substr(text, 1, 300) as text, created_at"
-            " from reports join teams on teams.id = team_id where email = ? order by day desc, reports.id desc",
+            "select reports.id, day, team_id, teams.name as team, substr(text, 1, 300) as text, " + UTC_TIME.format("created_at") + " as created_at"
+            " from reports join teams on teams.id = team_id where email = %s order by day desc, reports.id desc",
             (user["email"],),
         )
         return [dict(row) for row in rows]
 
     @app.get("/api/reports/{report_id}")
-    def one_report(report_id: int, user=Depends(signed_in), conn: sqlite3.Connection = Database):
+    def one_report(report_id: int, user=Depends(signed_in), conn: psycopg.Connection = Database):
         row = conn.execute(
-            "select reports.*, teams.name as team from reports join teams on teams.id = team_id where reports.id = ? and email = ?", (report_id, user["email"])
+            "select reports.id, email, team_id, day, notes, text, " + UTC_TIME.format("reports.created_at") + " as created_at, teams.name as team"
+            " from reports join teams on teams.id = team_id where reports.id = %s and email = %s",
+            (report_id, user["email"]),
         ).fetchone()
         if not row:
             raise HTTPException(404, "This report doesn't exist.")
         return {**dict(row), **markup(row["text"])}
 
     @app.delete("/api/reports/{report_id}")
-    def delete_report(report_id: int, user=Depends(signed_in), conn: sqlite3.Connection = Database):
-        if not conn.execute("delete from reports where id = ? and email = ?", (report_id, user["email"])).rowcount:
+    def delete_report(report_id: int, user=Depends(signed_in), conn: psycopg.Connection = Database):
+        if not conn.execute("delete from reports where id = %s and email = %s", (report_id, user["email"])).rowcount:
             raise HTTPException(404, "This report doesn't exist.")
         return {"ok": True}
 
     @app.get("/api/teams/{team_id}/settings")
-    def my_settings(team_id: int, user=Depends(signed_in), conn: sqlite3.Connection = Database):
+    def my_settings(team_id: int, user=Depends(signed_in), conn: psycopg.Connection = Database):
         """
         What this person used for the team's last report. The first time, the reviewer is the team's manager.
         """
         in_team(conn, user, team_id)
-        row = conn.execute("select data from settings where email = ? and team_id = ?", (user["email"], team_id)).fetchone()
+        row = conn.execute("select data from settings where email = %s and team_id = %s", (user["email"], team_id)).fetchone()
         if row:  # every field is needed now, so one left empty before gets its default
-            saved = json.loads(row["data"])
+            saved = row["data"]
             return {**saved, "greeting": saved.get("greeting") or GREETING}
         manager = conn.execute(
-            "select name from members join users using (email) where team_id = ? and role = 'Manager' and email != ? order by name", (team_id, user["email"])
+            "select name from members join users using (email) where team_id = %s and role = 'Manager' and email != %s order by name", (team_id, user["email"])
         ).fetchone()
         return db.default_settings(manager["name"] if manager else "")
 
     @app.get("/api/teams/{team_id}/template")
-    def get_template(team_id: int, user=Depends(signed_in), conn: sqlite3.Connection = Database):
+    def get_template(team_id: int, user=Depends(signed_in), conn: psycopg.Connection = Database):
         role = team_role(conn, user, team_id)
         if not role:
             raise HTTPException(403, "You aren't in this team.")
-        row = conn.execute("select updated_at, updated_by from templates where team_id = ?", (team_id,)).fetchone()
+        row = conn.execute("select " + UTC_TIME.format("updated_at") + " as updated_at, updated_by from templates where team_id = %s", (team_id,)).fetchone()
         return {**template(conn, team_id), "can_edit": role in ("Owner", "Manager"), "updated_at": row["updated_at"], "updated_by": row["updated_by"]}
 
     def may_edit(conn, user, team_id: int) -> None:
@@ -608,11 +653,11 @@ def create_app(db_path: Path = db.DB_PATH) -> FastAPI:
 
     def save_template(conn, user, team_id: int, data: dict) -> dict:
         may_edit(conn, user, team_id)
-        conn.execute("update templates set data = ?, updated_at = datetime('now'), updated_by = ? where team_id = ?", (json.dumps(data), user["name"], team_id))
+        conn.execute("update templates set data = %s, updated_at = now(), updated_by = %s where team_id = %s", (Jsonb(data), user["name"], team_id))
         return get_template(team_id, user, conn)
 
     @app.put("/api/teams/{team_id}/template")
-    def put_template(team_id: int, body: TemplateIn, user=Depends(signed_in), conn: sqlite3.Connection = Database):
+    def put_template(team_id: int, body: TemplateIn, user=Depends(signed_in), conn: psycopg.Connection = Database):
         may_edit(conn, user, team_id)  # first: another company's team doesn't exist, whatever was sent
         data = body.model_dump()
         ids = {rule["id"] for rule in data["rules"]}
@@ -627,7 +672,7 @@ def create_app(db_path: Path = db.DB_PATH) -> FastAPI:
         return save_template(conn, user, team_id, data)
 
     @app.post("/api/teams/{team_id}/template/reset")
-    def reset_template(team_id: int, user=Depends(signed_in), conn: sqlite3.Connection = Database):
+    def reset_template(team_id: int, user=Depends(signed_in), conn: psycopg.Connection = Database):
         return save_template(conn, user, team_id, db.default_template())
 
     return app

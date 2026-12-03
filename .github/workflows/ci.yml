@@ -12,10 +12,25 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# the jobs only read the code, so their token can't change the repo
+permissions:
+  contents: read
+
 jobs:
   python:
     name: Python (lint and tests)
     runs-on: ubuntu-latest
+    # an empty Postgres for the API tests; each test makes and drops its own schema in it
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: zeenote_test
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/zeenote_test
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

@@ -1,19 +1,23 @@
 """
-The ZeeNote database: people, teams, each team's template and rules, each person's report settings, saved reports and sign-ins. SQLite for the first
-version, so nothing needs to be set up. The sample company is added the first time.
+The ZeeNote database: people, teams, each team's template and rules, each person's report settings, saved reports and sign-ins. Postgres: the team's
+hosted one (Supabase), or one on this computer, as DATABASE_URL in .env says. The tables come from the numbered SQL files in api/migrations/, and the
+sample companies are added the first time.
 """
 
-import json
 import os
-import sqlite3
-from contextlib import closing
 from dataclasses import asdict
 from pathlib import Path
+
+import psycopg
+from psycopg.conninfo import make_conninfo
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 
 from checker.store import YamlStore
 from checker.writer import GREETING, Layout
 
-DB_PATH = Path(os.getenv("ZEENOTE_DB", Path(__file__).resolve().parent.parent / "data" / "zeenote.db"))
+DATABASE_URL = os.getenv("DATABASE_URL") or ""
+MIGRATIONS = Path(__file__).resolve().parent / "migrations"
 # The first version has no real sign-in: every account uses this password, from .env. There is no default, because the
 # README lists the sample emails: the API doesn't start without one (see password_problem)
 FAKE_PASSWORD = os.getenv("ZEENOTE_PASSWORD") or ""
@@ -21,46 +25,20 @@ SHORTEST_PASSWORD = 10
 # The ZeeNote admin sees every company, so not with the password every company's people share: with this one only
 ADMIN_PASSWORD = os.getenv("ZEENOTE_ADMIN_PASSWORD") or ""
 
-SCHEMA = """
--- every company that uses ZeeNote. Its people and teams see nothing of the other companies
-create table if not exists companies (id integer primary key, name text not null unique);
--- owner: the company's owner. admin: ZeeNote's own staff, in no company, who see numbers but never a company's reports
-create table if not exists users (
-    email text primary key, name text not null, company_id integer references companies(id),
-    owner integer not null default 0, admin integer not null default 0, signed_in_at text
-);
-create table if not exists teams (id integer primary key, company_id integer not null references companies(id), name text not null, unique (company_id, name));
-create table if not exists members (
-    team_id integer not null references teams(id), email text not null references users(email),
-    role text not null check (role in ('Manager', 'Member')), primary key (team_id, email)
-);
-create table if not exists templates (team_id integer primary key references teams(id), data text not null, updated_at text, updated_by text);
--- what each person last used for a team's reports: reviewer, hours, repo link, greeting
-create table if not exists settings (email text not null references users(email), team_id integer not null references teams(id), data text not null, primary key (email, team_id));
-create table if not exists reports (
-    id integer primary key, email text not null references users(email), team_id integer not null references teams(id),
-    day text not null, notes text not null, text text not null, created_at text not null default (datetime('now'))
-);
-create table if not exists sessions (token text primary key, email text not null references users(email), created_at text not null default (datetime('now')));
-"""
-
-# Databases older than this one hold only sample data, so they start again. From this one on, admins add real
-# companies, so a database is never dropped: a change to the sample data needs its own change to the database
-KEPT_FROM = 5
 # name: (email, owner, admin, company). In ZeeSpires, Illia manages three teams and Mike works in two of them; the Support
 # Team has its own manager. Northwind is a second, small company, to show that companies don't see each other
 USERS = {
-    "Dan": ("dan@zeenote.ai", 1, 0, "ZeeSpires"),
-    "Illia": ("illia@zeenote.ai", 0, 0, "ZeeSpires"),
-    "Mike": ("mike@zeenote.ai", 0, 0, "ZeeSpires"),
-    "Lina": ("lina@zeenote.ai", 0, 0, "ZeeSpires"),
-    "Noah": ("noah@zeenote.ai", 0, 0, "ZeeSpires"),
-    "Yuki": ("yuki@zeenote.ai", 0, 0, "ZeeSpires"),
-    "Leo": ("leo@zeenote.ai", 0, 0, "ZeeSpires"),
-    "Nora": ("nora@northwind.ai", 1, 0, "Northwind"),
-    "Paul": ("paul@northwind.ai", 0, 0, "Northwind"),
-    "Olivia": ("olivia@northwind.ai", 0, 0, "Northwind"),
-    "Admin": ("admin@zeenote.ai", 0, 1, None),
+    "Dan": ("dan@zeenote.ai", True, False, "ZeeSpires"),
+    "Illia": ("illia@zeenote.ai", False, False, "ZeeSpires"),
+    "Mike": ("mike@zeenote.ai", False, False, "ZeeSpires"),
+    "Lina": ("lina@zeenote.ai", False, False, "ZeeSpires"),
+    "Noah": ("noah@zeenote.ai", False, False, "ZeeSpires"),
+    "Yuki": ("yuki@zeenote.ai", False, False, "ZeeSpires"),
+    "Leo": ("leo@zeenote.ai", False, False, "ZeeSpires"),
+    "Nora": ("nora@northwind.ai", True, False, "Northwind"),
+    "Paul": ("paul@northwind.ai", False, False, "Northwind"),
+    "Olivia": ("olivia@northwind.ai", False, False, "Northwind"),
+    "Admin": ("admin@zeenote.ai", False, True, None),
 }
 COMPANIES = {
     "ZeeSpires": {
@@ -100,50 +78,56 @@ def default_settings(reviewer: str = "") -> dict:
     return {"reviewer": reviewer, "first_section": "Yesterday", "done_hours": None, "plan_hours": None, "repo": "", "greeting": GREETING}
 
 
-def connect(path: Path = DB_PATH) -> sqlite3.Connection:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(path, check_same_thread=False)
-    db.row_factory = sqlite3.Row
-    db.execute("pragma foreign_keys = on")
-    return db
+def connect(url: str = DATABASE_URL) -> psycopg.Connection:
+    """
+    A connection whose rows are dicts. Used with "with", it commits at the end, or rolls back after an error, and closes.
+    """
+    if not url:
+        raise RuntimeError("Set DATABASE_URL in .env to a Postgres database, such as postgresql://postgres:<password>@localhost:5432/zeenote.")
+    return psycopg.connect(url, row_factory=dict_row)
 
 
-def setup(path: Path = DB_PATH) -> None:
-    with closing(connect(path)) as db, db:  # committed, then closed, so the file isn't kept open
-        columns = {row[1] for row in db.execute("pragma table_info(users)")}
-        if columns and "company_id" not in columns:
-            # the first versions, with one sample company and nothing real: start again. Not by the version number, which a
-            # database restored from a dump doesn't keep
-            names = ("sessions", "reports", "settings", "templates", "members", "teams", "users", "company", "companies")
-            db.executescript("".join(f"drop table if exists {name};" for name in names))
-        db.executescript(SCHEMA)
-        if "signed_in_at" not in {row[1] for row in db.execute("pragma table_info(users)")}:
-            db.execute("alter table users add column signed_in_at text")  # when they last signed in; null for never
-        db.execute(f"pragma user_version = {KEPT_FROM}")
-        # names that differ only in capitals are the same name
-        db.execute("create unique index if not exists company_names on companies (name collate nocase)")
-        db.execute("create unique index if not exists team_names on teams (company_id, name collate nocase)")
-        # one report a person, team and day: a report copied again replaces that day's one. Copies saved twice before
-        # this rule keep only the newest
-        db.execute("delete from reports where id not in (select max(id) from reports group by email, team_id, day)")
-        db.execute("create unique index if not exists one_report_a_day on reports (email, team_id, day)")
-        if db.execute("select count(*) from users").fetchone()[0]:
+def in_schema(url: str, schema: str) -> str:
+    """
+    The same database with its tables in this schema: one for each test, so tests don't see each other's data.
+    """
+    return make_conninfo(url, options=f"-c search_path={schema}")
+
+
+def setup(url: str = DATABASE_URL) -> None:
+    """
+    Applies the migrations that aren't applied yet, then adds the sample companies to a database without people.
+    """
+    files = sorted(MIGRATIONS.glob("*.sql"))
+    versions = [int(file.name.split("_")[0]) for file in files]
+    if len(set(versions)) < len(versions):  # two branches that both added the next number: one would be skipped
+        raise RuntimeError(f"Two files in api/migrations/ have the same number: give the newer one the next free number. {[file.name for file in files]}")
+    with connect(url) as db:
+        db.execute("select pg_advisory_xact_lock(15)")  # two APIs starting at the same moment take turns
+        db.execute("create table if not exists schema_migrations (version integer primary key, applied_at timestamptz not null default now())")
+        done = {row["version"] for row in db.execute("select version from schema_migrations")}
+        for version, file in zip(versions, files):
+            if version not in done:
+                db.execute(file.read_text(encoding="utf-8"))
+                db.execute("insert into schema_migrations (version) values (%s)", (version,))
+        if db.execute("select count(*) as people from users").fetchone()["people"]:
             return
-        ids = {company: db.execute("insert into companies (name) values (?)", (company,)).lastrowid for company in COMPANIES}
-        db.executemany(
-            "insert into users (email, name, company_id, owner, admin) values (?, ?, ?, ?, ?)",
-            [(email, name, ids.get(company), owner, admin) for name, (email, owner, admin, company) in USERS.items()],
-        )
-        for company, teams in COMPANIES.items():
-            for name, people in teams.items():
-                team_id = add_team(db, ids[company], name)
-                db.executemany("insert into members values (?, ?, ?)", [(team_id, USERS[who][0], role) for who, role in people])
+        ids = {company: db.execute("insert into companies (name) values (%s) returning id", (company,)).fetchone()["id"] for company in COMPANIES}
+        with db.cursor() as cursor:
+            cursor.executemany(
+                "insert into users (email, name, company_id, owner, admin) values (%s, %s, %s, %s, %s)",
+                [(email, name, ids.get(company), owner, admin) for name, (email, owner, admin, company) in USERS.items()],
+            )
+            for company, teams in COMPANIES.items():
+                for name, people in teams.items():
+                    team_id = add_team(db, ids[company], name)
+                    cursor.executemany("insert into members values (%s, %s, %s)", [(team_id, USERS[who][0], role) for who, role in people])
 
 
-def add_team(db: sqlite3.Connection, company_id: int, name: str) -> int:
+def add_team(db: psycopg.Connection, company_id: int, name: str) -> int:
     """
     A new team of the company, with the built-in template.
     """
-    team_id = db.execute("insert into teams (company_id, name) values (?, ?)", (company_id, name)).lastrowid
-    db.execute("insert into templates (team_id, data) values (?, ?)", (team_id, json.dumps(default_template())))
+    team_id = db.execute("insert into teams (company_id, name) values (%s, %s) returning id", (company_id, name)).fetchone()["id"]
+    db.execute("insert into templates (team_id, data) values (%s, %s)", (team_id, Jsonb(default_template())))
     return team_id

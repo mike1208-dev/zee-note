@@ -1,18 +1,45 @@
 import json
 import os
-import sqlite3
 import sys
-import tempfile
+import uuid
 from datetime import date
 from types import SimpleNamespace
 
 import pytest
+from dotenv import load_dotenv
 
-# Loading the API sets up its database, so the tests point it at a throwaway one first, never at data/zeenote.db
-os.environ["ZEENOTE_DB"] = os.path.join(tempfile.mkdtemp(), "import.db")
+# A database of their own, never the team's: each test makes a schema in it and drops it after. On this computer it can be
+# the same database as DATABASE_URL, whose tables the tests never touch
+load_dotenv()
+TEST_URL = os.getenv("TEST_DATABASE_URL", "")
+if "supabase" in TEST_URL:
+    raise RuntimeError("TEST_DATABASE_URL must never be the team's database: use a Postgres on this computer")
+if not TEST_URL:
+    if os.getenv("CI"):
+        raise RuntimeError("Set TEST_DATABASE_URL: the API tests need a Postgres database")
+    pytest.skip("Set TEST_DATABASE_URL in .env to a Postgres database on this computer to run the API tests", allow_module_level=True)
 
 fastapi = pytest.importorskip("fastapi")
+psycopg = pytest.importorskip("psycopg")
 from fastapi.testclient import TestClient  # noqa: E402
+from psycopg.conninfo import make_conninfo  # noqa: E402
+
+
+def new_schema() -> str:
+    name = f"test_{uuid.uuid4().hex[:12]}"
+    with psycopg.connect(TEST_URL, autocommit=True) as conn:
+        conn.execute(f"create schema {name}")
+    return name
+
+
+def drop_schema(name: str) -> None:
+    with psycopg.connect(TEST_URL, autocommit=True) as conn:
+        conn.execute(f"drop schema if exists {name} cascade")
+
+
+# Loading the API sets up its database, so it gets a schema of its own first
+IMPORT_SCHEMA = new_schema()
+os.environ["DATABASE_URL"] = make_conninfo(TEST_URL, options=f"-c search_path={IMPORT_SCHEMA}")
 
 from api import db, main  # noqa: E402
 from checker import llm_checks, local_model  # noqa: E402
@@ -21,11 +48,30 @@ from checker.writer import Draft, Task  # noqa: E402
 DAY = date.today().isoformat()  # a report must be within a year of today
 
 
+@pytest.fixture(scope="module", autouse=True)
+def drop_import_schema():
+    yield
+    main.app.state.pool.close()
+    drop_schema(IMPORT_SCHEMA)
+
+
 @pytest.fixture
-def client(tmp_path, monkeypatch):
+def database():
+    """
+    An empty schema of the test database, dropped after the test.
+    """
+    name = new_schema()
+    yield db.in_schema(TEST_URL, name)
+    drop_schema(name)
+
+
+@pytest.fixture
+def client(database, monkeypatch):
     monkeypatch.setattr(db, "FAKE_PASSWORD", "shared-test-password")  # as with ZEENOTE_PASSWORD in .env
     monkeypatch.setattr(db, "ADMIN_PASSWORD", "admin-only-secret")  # as with ZEENOTE_ADMIN_PASSWORD in .env
-    return TestClient(main.create_app(tmp_path / "test.db"))
+    app = main.create_app(database)
+    yield TestClient(app)
+    app.state.pool.close()
 
 
 def sign_in(client, who: str) -> dict:
@@ -49,6 +95,61 @@ def no_ai(monkeypatch):
         return Draft(done=[Task("Fixed the login page", status="Merged")], plans=[Task("Write the tests")], no_blockers=True, notes=notes)
 
     monkeypatch.setattr(main, "extract", extract)
+
+
+def test_the_ai_work_holds_no_database_connection(client, monkeypatch):
+    pool, out, taken = client.app.state.pool, [0], []
+    getconn, putconn = pool.getconn, pool.putconn
+
+    def take(*args, **kwargs):
+        out[0] += 1
+        return getconn(*args, **kwargs)
+
+    def give_back(*args, **kwargs):
+        out[0] -= 1
+        return putconn(*args, **kwargs)
+
+    monkeypatch.setattr(pool, "getconn", take)
+    monkeypatch.setattr(pool, "putconn", give_back)
+    in_use = lambda: out[0]  # noqa: E731
+
+    def extract(notes, day: date, first_section: str):
+        taken.append(in_use())
+        return Draft(done=[Task("Fixed the login page", status="Merged")], plans=[Task("Write the tests")], no_blockers=True, notes=notes)
+
+    def run_checks(text, style, use_llm=True):
+        taken.append(in_use())
+        return []
+
+    monkeypatch.setattr(main, "extract", extract)
+    monkeypatch.setattr(main, "run_checks", run_checks)
+    mike = sign_in(client, "mike")
+    cova = team_id(client, mike, "Cova Team")
+    body = {"team_id": cova, "notes": "fixed the login page", "day": DAY, "reviewer": "Illia"}
+    assert client.post("/api/reports/write", headers=mike, json=body).status_code == 200
+    assert client.post("/api/reports/check", headers=mike, json={"team_id": cova, "text": "- **Today**"}).status_code == 200
+    assert taken == [0, 0, 0]  # writing (the notes, then the rules) and checking again: every connection back in the pool
+
+
+def test_a_hidden_nul_character_is_refused_not_a_crash(client):
+    assert client.post("/api/login", json={"email": "mike\x00@zeenote.ai", "password": "x"}).status_code == 422
+    illia = sign_in(client, "illia")
+    cova = team_id(client, illia, "Cova Team")
+    body = {"team_id": cova, "notes": "fixed\x00 the login page", "day": DAY}
+    assert client.post("/api/reports/write", headers=illia, json=body).status_code == 422
+    data = client.get(f"/api/teams/{cova}/template", headers=illia).json()
+    rule = {"id": "", "check": "llm", "title": "Names", "question": "Does it?", "known_terms": ["a\x00b"], "enabled": True}
+    assert client.put(f"/api/teams/{cova}/template", headers=illia, json={**data, "rules": [*data["rules"], rule]}).status_code == 422
+    dan = sign_in(client, "dan")
+    assert client.delete(f"/api/teams/{cova}/people/mike%00@zeenote.ai", headers=dan).status_code == 404
+
+
+def test_two_migrations_with_the_same_number_stop_the_start(tmp_path, monkeypatch):
+    for name in ("001_start.sql", "002_reports.sql", "002_notes.sql"):
+        (tmp_path / name).write_text("select 1", encoding="utf-8")
+    monkeypatch.setattr(db, "MIGRATIONS", tmp_path)
+    with pytest.raises(RuntimeError, match="same number"):
+        db.setup(TEST_URL)
 
 
 def test_wrong_password_and_no_token(client):
@@ -80,26 +181,13 @@ def test_admin_sees_numbers_only(client, no_ai):
     assert client.get("/api/console", headers=sign_in(client, "dan")).status_code == 403
 
 
-def test_old_sample_starts_again(tmp_path):
-    path = tmp_path / "old.db"
-    with db.connect(path) as old:
-        old.execute("create table users (email text primary key, name text not null, owner integer not null default 0)")
-        old.execute("insert into users values ('dan@acme.example', 'Ava', 1)")
-    db.setup(path)
-    with db.connect(path) as new:
-        assert new.execute("select email from users where owner = 1").fetchone()[0] == "dan@zeenote.ai"
-
-
-def test_copies_saved_twice_before_keep_the_newest(tmp_path):
-    path = tmp_path / "copies.db"
-    db.setup(path)
-    with db.connect(path) as old:
-        old.execute("drop index one_report_a_day")  # as before the rule
-        old.executemany("insert into reports (email, team_id, day, notes, text) values ('mike@zeenote.ai', 1, ?, '', ?)",
-                        [(DAY, "first"), (DAY, "newest"), ("2026-11-26", "other day")])
-    db.setup(path)
-    with db.connect(path) as new:
-        assert [row[0] for row in new.execute("select text from reports order by day")] == ["other day", "newest"]
+def test_one_report_a_person_team_and_day_even_past_the_api(database):
+    db.setup(database)
+    insert = "insert into reports (email, team_id, day, notes, text) values ('mike@zeenote.ai', 1, %s, '', %s)"
+    with db.connect(database) as conn:
+        conn.execute(insert, (DAY, "first"))
+    with db.connect(database) as conn, pytest.raises(psycopg.errors.UniqueViolation):
+        conn.execute(insert, (DAY, "second"))
 
 
 def test_logout(client):
@@ -333,33 +421,33 @@ def test_names_differ_by_more_than_capitals(client):
     admin = sign_in(client, "admin")
     assert client.post("/api/companies", headers=admin, json={"name": "ZEESPIRES", "owner_name": "Z", "owner_email": "z@z.ai"}).status_code == 422
     assert client.put("/api/company", headers=sign_in(client, "nora"), json={"name": "zeespires"}).status_code == 422
-    with db.connect(client.app.state.db_path) as conn, pytest.raises(sqlite3.IntegrityError):  # even past the checks
+    with db.connect(client.app.state.database_url) as conn, pytest.raises(psycopg.IntegrityError):  # even past the checks
         conn.execute("insert into companies (name) values ('zeeSPIRES')")
 
 
 def test_a_membership_across_companies_shows_nothing(client):
     paul = sign_in(client, "paul")
     cova = team_id(client, sign_in(client, "mike"), "Cova Team")
-    with db.connect(client.app.state.db_path) as conn:
-        conn.execute("insert into members values (?, 'paul@northwind.ai', 'Member')", (cova,))
+    with db.connect(client.app.state.database_url) as conn:
+        conn.execute("insert into members values (%s, 'paul@northwind.ai', 'Member')", (cova,))
     assert "Cova Team" not in [team["name"] for team in client.get("/api/me", headers=paul).json()["teams"]]
 
 
-def test_real_companies_stay_when_the_api_starts_again(tmp_path):
-    path = tmp_path / "kept.db"
-    db.setup(path)
-    with db.connect(path) as conn:
+def test_real_companies_stay_when_the_api_starts_again(database):
+    db.setup(database)
+    with db.connect(database) as conn:
         conn.execute("insert into companies (name) values ('Contoso')")
-    db.setup(path)
-    with db.connect(path) as conn:
-        assert conn.execute("select count(*) from companies where name = 'Contoso'").fetchone()[0] == 1
+    db.setup(database)
+    with db.connect(database) as conn:
+        assert conn.execute("select count(*) as found from companies where name = 'Contoso'").fetchone()["found"] == 1
+        assert [row["version"] for row in conn.execute("select version from schema_migrations")] == [1]  # each migration once
 
 
 def test_a_name_taken_at_the_same_moment_is_the_same_message():
     from fastapi import HTTPException
 
     with pytest.raises(HTTPException) as caught, main.unique("Another company already has this name."):
-        raise sqlite3.IntegrityError("UNIQUE constraint failed: companies.name")
+        raise psycopg.errors.UniqueViolation('duplicate key value violates unique constraint "company_names"')
     assert (caught.value.status_code, caught.value.detail) == (422, "Another company already has this name.")
 
 
@@ -421,11 +509,15 @@ def test_wrong_passwords_at_the_same_time_all_count(client):
 
 
 @pytest.mark.parametrize("password", ["", "zeenote", "short", "passwordpassword", "zeenote-zeenote"])
-def test_the_api_doesnt_start_without_a_password_of_its_own(tmp_path, monkeypatch, password):
+def test_the_api_doesnt_start_without_a_password_of_its_own(database, monkeypatch, password):
     monkeypatch.setattr(db, "FAKE_PASSWORD", password)
-    with pytest.raises(RuntimeError, match="ZEENOTE_PASSWORD"):
-        with TestClient(main.create_app(tmp_path / "test.db")):
-            pass
+    app = main.create_app(database)
+    try:
+        with pytest.raises(RuntimeError, match="ZEENOTE_PASSWORD"):
+            with TestClient(app):
+                pass
+    finally:
+        app.state.pool.close()
 
 
 def test_new_settings_have_no_one_elses_repo_or_made_up_hours(client):
@@ -436,8 +528,8 @@ def test_new_settings_have_no_one_elses_repo_or_made_up_hours(client):
 
 def test_a_sign_in_lasts_two_weeks(client):
     mike = sign_in(client, "mike")
-    with db.connect(client.app.state.db_path) as conn:
-        conn.execute("update sessions set created_at = datetime('now', '-15 days')")
+    with db.connect(client.app.state.database_url) as conn:
+        conn.execute("update sessions set created_at = now() - interval '15 days'")
     assert client.get("/api/me", headers=mike).status_code == 401
 
 
@@ -474,17 +566,6 @@ def test_an_email_never_used_goes_to_its_real_owner(client):
     me = client.post("/api/login", json={"email": "ceo@bigcorp.ai", "password": db.FAKE_PASSWORD}).json()["token"]
     assert client.get("/api/me", headers={"Authorization": f"Bearer {me}"}).json()["company"] == "BigCorp"
     assert "ceo@bigcorp.ai" not in [person["email"] for person in client.get(f"/api/teams/{cova}/people", headers=dan).json()]
-
-
-def test_a_restored_database_is_kept(tmp_path):
-    path = tmp_path / "restored.db"
-    db.setup(path)
-    with db.connect(path) as conn:
-        conn.execute("insert into companies (name) values ('Contoso')")
-        conn.execute("pragma user_version = 0")  # as a dump restored with .dump loses it
-    db.setup(path)
-    with db.connect(path) as conn:
-        assert conn.execute("select count(*) from companies where name = 'Contoso'").fetchone()[0] == 1
 
 
 def test_an_email_someone_signed_in_with_stays_theirs(client):
