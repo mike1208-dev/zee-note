@@ -97,6 +97,33 @@ def no_ai(monkeypatch):
     monkeypatch.setattr(main, "extract", extract)
 
 
+def test_health_needs_no_sign_in_and_no_connection_of_the_pool(client, monkeypatch):
+    monkeypatch.setattr(client.app.state.pool, "getconn", lambda *args, **kwargs: pytest.fail("the pool may be full"))
+    assert client.get("/api/health").json() == {"ok": True}
+
+
+def test_the_routes_arent_listed_to_anyone(client):
+    assert [client.get(path).status_code for path in ("/docs", "/redoc", "/openapi.json")] == [404, 404, 404]
+
+
+def test_only_the_web_apps_own_addresses_may_call_it(database, monkeypatch):
+    monkeypatch.setattr(main, "WEB_ORIGINS", ["https://zeenote.pages.dev", "https://*.zeenote.pages.dev"])
+    app = main.create_app(database)
+    client = TestClient(app)
+
+    def asks(origin: str):  # what the browser sends before a call from another address
+        headers = {"Origin": origin, "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "authorization,content-type"}
+        return client.options("/api/login", headers=headers).headers.get("access-control-allow-origin")
+
+    try:
+        assert asks("https://zeenote.pages.dev") == "https://zeenote.pages.dev"
+        assert asks("https://fix-issue-17.zeenote.pages.dev") == "https://fix-issue-17.zeenote.pages.dev"  # a preview
+        for other in ("https://evil.example", "https://zeenote.pages.dev.evil.example", "https://a.b.zeenote.pages.dev", "http://zeenote.pages.dev"):
+            assert asks(other) is None
+    finally:
+        app.state.pool.close()
+
+
 def test_the_ai_work_holds_no_database_connection(client, monkeypatch):
     pool, out, taken = client.app.state.pool, [0], []
     getconn, putconn = pool.getconn, pool.putconn
@@ -484,20 +511,31 @@ def test_many_wrong_passwords_wait(client):
         assert client.post("/api/login", json={"email": "mike@zeenote.ai", "password": "guess"}).status_code == 401
     assert client.post("/api/login", json={"email": "mike@zeenote.ai", "password": db.FAKE_PASSWORD}).status_code == 429
     assert client.post("/api/login", json={"email": "dan@zeenote.ai", "password": db.FAKE_PASSWORD}).status_code == 200  # others aren't held
-    # without the Cloudflare tunnel, a made-up header doesn't start the count again
-    other = client.post("/api/login", json={"email": "mike@zeenote.ai", "password": db.FAKE_PASSWORD}, headers={"cf-connecting-ip": "203.0.113.7"})
+    # with no proxy in front, a made-up header doesn't start the count again
+    other = client.post("/api/login", json={"email": "mike@zeenote.ai", "password": db.FAKE_PASSWORD}, headers={"x-forwarded-for": "203.0.113.7"})
     assert other.status_code == 429
 
 
-def test_behind_cloudflare_someone_guessing_elsewhere_doesnt_keep_a_person_out(client, monkeypatch):
-    monkeypatch.setattr(main, "BEHIND_CLOUDFLARE", True)
-    monkeypatch.setattr(main, "LOCAL", {"testclient"})  # the tunnel's requests come from this computer
-    guesser = {"cf-connecting-ip": "198.51.100.9"}
+def test_behind_a_proxy_someone_guessing_elsewhere_doesnt_keep_a_person_out(client, monkeypatch):
+    monkeypatch.setattr(main, "PROXIES", 1)  # as on Render: its proxy adds the visitor's address to the end
+    guesser = {"x-forwarded-for": "198.51.100.9"}
     for _ in range(main.MOST_TRIES):
         client.post("/api/login", json={"email": "mike@zeenote.ai", "password": "guess"}, headers=guesser)
     assert client.post("/api/login", json={"email": "mike@zeenote.ai", "password": db.FAKE_PASSWORD}, headers=guesser).status_code == 429
-    mike = {"cf-connecting-ip": "203.0.113.7"}
+    # writing Mike's address in front of their own doesn't help them: the proxy's one at the end counts
+    pretending = {"x-forwarded-for": "203.0.113.7, 198.51.100.9"}
+    assert client.post("/api/login", json={"email": "mike@zeenote.ai", "password": db.FAKE_PASSWORD}, headers=pretending).status_code == 429
+    mike = {"x-forwarded-for": "203.0.113.7"}
     assert client.post("/api/login", json={"email": "mike@zeenote.ai", "password": db.FAKE_PASSWORD}, headers=mike).status_code == 200
+
+
+def test_the_visitor_is_found_behind_each_trusted_proxy(monkeypatch):
+    request = lambda forwarded: SimpleNamespace(client=SimpleNamespace(host="10.0.0.5"), headers={"x-forwarded-for": forwarded})  # noqa: E731
+    monkeypatch.setattr(main, "PROXIES", 0)
+    assert main.client_address(request("203.0.113.7")) == "10.0.0.5"  # no proxy trusted: the header is ignored
+    monkeypatch.setattr(main, "PROXIES", 2)  # Cloudflare, then Render
+    assert main.client_address(request("198.51.100.9, 203.0.113.7, 172.68.1.1")) == "203.0.113.7"
+    assert main.client_address(request("")) == "10.0.0.5"  # a header missing: the nearest address there is
 
 
 def test_wrong_passwords_at_the_same_time_all_count(client):

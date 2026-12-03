@@ -19,6 +19,7 @@ from typing import Annotated, Literal
 import psycopg
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
@@ -38,11 +39,33 @@ from views.points import points_to_check, split_point  # noqa: E402
 REPO = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+")
 SESSION_DAYS = 14  # a sign-in lasts this long
 MOST_TRIES, LOCK_SECONDS = 10, 15 * 60  # wrong passwords for one email before it waits
-# Only behind a Cloudflare tunnel does Cloudflare's header name the person; without it anyone could send the header
-BEHIND_CLOUDFLARE = os.getenv("ZEENOTE_BEHIND_CLOUDFLARE", "").lower() in ("1", "true", "yes")
-LOCAL = {"127.0.0.1", "::1"}
+# The proxies in front of the API that add the address they got the request from to X-Forwarded-For: 1 on Render, 2 with
+# the web app on Cloudflare in front of it. 0 (on this computer) trusts no header, as anyone can send one
+PROXIES = int(os.getenv("ZEENOTE_PROXIES") or 0)
+# The web app's addresses, the only ones whose pages may call the API: comma-separated, with * for one part of an
+# address, such as Cloudflare's preview of a pull request (https://*.zeenote.pages.dev). This computer's by default
+WEB_ORIGINS = [part.strip().rstrip("/") for part in (os.getenv("ZEENOTE_WEB_ORIGINS") or "http://localhost:3000,http://127.0.0.1:3000").split(",") if part.strip()]
 # A time as the web app reads it: in UTC, without the time zone, as SQLite gave it before
 UTC_TIME = "to_char({} at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS')"
+
+
+def client_address(request: Request) -> str:
+    """
+    The visitor's own address. Each trusted proxy adds the one it got the request from to the end of X-Forwarded-For, so
+    it's the one that many places from the end: anything before it, the visitor could have written themselves.
+    """
+    where = request.client.host if request.client else ""
+    if not PROXIES:
+        return where
+    seen = [part.strip() for part in request.headers.get("x-forwarded-for", "").split(",") if part.strip()] + [where]
+    return seen[-(PROXIES + 1)] if len(seen) > PROXIES else seen[0]
+
+
+def origin_pattern(origins: list[str]) -> str:
+    """
+    The addresses as one pattern, where * is one part of an address: never a dot, so no other site's address fits.
+    """
+    return "|".join(re.escape(origin).replace(r"\*", "[a-z0-9-]+") for origin in origins)
 
 
 def markup(text: str) -> dict:
@@ -277,8 +300,17 @@ async def lifespan(app: FastAPI):
 
 def create_app(url: str = db.DATABASE_URL) -> FastAPI:
     db.setup(url)
-    app = FastAPI(title="ZeeNote API", lifespan=lifespan)
+    # the API is public on Render, so it doesn't list its routes to anyone: no /docs, /redoc or /openapi.json
+    app = FastAPI(title="ZeeNote API", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.database_url = url
+    # The web app is plain files on another address (Cloudflare Pages), so the browser asks first whether it may call
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origin_regex=origin_pattern(WEB_ORIGINS),
+        allow_methods=["GET", "POST", "PUT", "DELETE"],
+        allow_headers=["Authorization", "Content-Type"],
+        max_age=600,
+    )
     # Connections kept open, so a request doesn't wait for a new one. The calls that wait for the AI give theirs back first
     app.state.pool = ConnectionPool(url, min_size=1, max_size=10, kwargs={"row_factory": dict_row}, open=True)
 
@@ -381,12 +413,7 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
     @app.post("/api/login")
     def login(body: Login, request: Request, conn: psycopg.Connection = Database):
         email = body.email.strip().lower()
-        where = request.client.host if request.client else ""
-        # behind the Cloudflare tunnel everyone comes from this computer, so Cloudflare's own header names the person.
-        # Only then: otherwise a new made-up header would start the count again
-        if BEHIND_CLOUDFLARE and where in LOCAL:
-            where = request.headers.get("cf-connecting-ip") or where
-        key, now = (email, where), time.monotonic()
+        key, now = (email, client_address(request)), time.monotonic()
         with failures_lock:
             recent = [moment for moment in failures.get(key, []) if now - moment < LOCK_SECONDS]
             if len(recent) >= MOST_TRIES:
@@ -410,6 +437,16 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
         token = secrets.token_urlsafe(32)
         conn.execute("insert into sessions (token, email) values (%s, %s)", (token, user["email"]))
         return {"token": token}
+
+    @app.get("/api/health")
+    def health():
+        """
+        For the host (Render): the API runs and reaches its database. Says nothing else. With a short connection of its own,
+        not one of the pool, so it answers at once even while ten reports are being written.
+        """
+        with psycopg.connect(app.state.database_url, connect_timeout=3) as conn:
+            conn.execute("select 1")
+        return {"ok": True}
 
     @app.post("/api/logout")
     def logout(authorization: str = Header(""), conn: psycopg.Connection = Database):

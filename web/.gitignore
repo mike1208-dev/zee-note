@@ -2,3 +2,5 @@ node_modules/
 .next/
 next-env.d.ts
 *.tsbuildinfo
+# the plain files of npm run build, for Cloudflare Pages
+out/

@@ -51,6 +51,9 @@ export function setToken(token: string) {
   }
 }
 
+// Where the API is: Render for the team, set when the app is built (DEPLOY.md), or this computer's
+export const API_URL = (process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000").replace(/\/+$/, "");
+
 const TOO_LONG = "It took too long, maybe because the AI is slow right now. Your notes are kept, so try again.";
 
 // timeout: in milliseconds, for the calls that wait for the AI
@@ -60,7 +63,7 @@ export async function api<T>(path: string, options: { method?: string; body?: un
   let response: Response;
   let data: unknown; // the API's JSON: the answer, or the error with its detail
   try {
-    response = await fetch(`/api${path}`, {
+    response = await fetch(`${API_URL}/api${path}`, {
       method: options.method ?? (options.body === undefined ? "GET" : "POST"),
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${getToken()}` },
       body: options.body === undefined ? undefined : JSON.stringify(options.body),
@@ -72,7 +75,7 @@ export async function api<T>(path: string, options: { method?: string; body?: un
   } finally {
     clearTimeout(timer);
   }
-  // the AI calls (with a timeout) through a gateway that gave up waiting: 504, or 524 from a Cloudflare tunnel after about 100 s
+  // the AI calls (with a timeout) through a gateway that gave up waiting (504), or Cloudflare's own time-out (524)
   if (options.timeout && (response.status === 504 || response.status === 524)) throw new ApiError(TOO_LONG, response.status);
   if (response.status === 401 && path !== "/login" && typeof window !== "undefined") {
     // signed out, maybe in another tab: back to signing in, from any page

@@ -20,7 +20,7 @@ practiced the project presentation
 today: issue 97 chore add validation to the password reset form
 blocker: waiting for QA validation on staging`;
 
-// A little under the 120 seconds Next waits for the API (next.config.ts), so the page can say what happened
+// The page stops waiting after this, so a stuck request ends with a clear message and Try again (lib/api.ts)
 const AI_TIMEOUT = 115_000;
 
 type Rendered = { text: string; html: string; slack: string };

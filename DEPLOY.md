@@ -1,0 +1,49 @@
+# Deploying ZeeNote
+
+The database is on **Supabase** and the API on **Render**, both in Singapore. The web app is plain files on
+**Cloudflare Pages**, and the browser calls the API itself:
+
+```
+browser ──► Cloudflare Pages (web/out: the pages)
+   └──────► Render (api/, render.yaml) ──► Supabase (Postgres)
+```
+
+## Steps
+
+1. **Database:** a Supabase project in Southeast Asia (Singapore), with the Data API off. Copy **Connect → Session
+   pooler** with the database password: the direct address needs IPv6, and the transaction pooler doesn't keep
+   prepared statements. The API makes the tables when it first starts.
+2. **API:** Render → **New → Blueprint** → this repository. `render.yaml` sets a web service in Singapore that runs
+   `main`. Fill in the secrets Render asks for: `DATABASE_URL` (step 1), `ZEENOTE_PASSWORD`, `ZEENOTE_ADMIN_PASSWORD`,
+   `GROQ_API_KEY`, and `ZEENOTE_WEB_ORIGINS` (step 3). `https://<service>.onrender.com/api/health` answers
+   `{"ok": true}` when it reaches the database.
+3. **Web app:** Cloudflare → **Workers & Pages → Create → Pages → Connect to Git** → this repository:
+   - Framework preset: **None**. Build command: `npm run build`. Build output: `out`. Root directory: `web`.
+   - Variable: `NEXT_PUBLIC_API_URL=https://<service>.onrender.com`, the API of step 2.
+   - Production branch: `main`. Each other branch and pull request gets a preview address of its own.
+4. **Let the web app call the API:** on Render, set `ZEENOTE_WEB_ORIGINS` to the Pages addresses, such as
+   `https://zeenote.pages.dev,https://*.zeenote.pages.dev` (the second for the previews), and save. Then sign in on the
+   Pages address.
+
+## Try it on this computer
+
+The same plain files as Cloudflare gets: `npm run build` in `web` makes `web/out/`. Open them with any static server,
+such as `npx serve out`, with the API running (the web app calls `http://127.0.0.1:8000` unless `NEXT_PUBLIC_API_URL`
+says otherwise).
+
+## Limits to know
+
+- **One password for everyone.** v1 has no real accounts: every person, in every company, signs in with the same
+  `ZEENOTE_PASSWORD`, so anyone who has it can sign in as anyone. Use it only with made-up data, never real reports, until
+  each person has a password of their own. Share the link only with people you trust, send the password privately, and
+  change it after a trial. Never share the admin's password. A sign-in lasts two weeks, and ten wrong passwords for one
+  email from one place make it wait 15 minutes.
+- The sign-in limit finds each visitor's own address behind Render's proxy: `ZEENOTE_PROXIES` is the number of proxies
+  in front of the API (1 on Render, empty on this computer). Too high a number lets visitors write their own address.
+- Only the addresses in `ZEENOTE_WEB_ORIGINS` may call the API from a browser. A new address of the web app, such as a
+  custom domain, needs adding there.
+- Without the local model, everything people write goes to Groq with the key, and they share its daily limit.
+- `NEXT_PUBLIC_API_URL` (where the web app finds the API) is read when the web app is built, not when it runs: after
+  changing it, deploy the web app again.
+- A report's page is `/reports/view?id=42`: plain files have no page made in advance for each report.
+- Supabase's free plan pauses a project after about a week without use; resume it in its dashboard.

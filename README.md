@@ -129,38 +129,9 @@ API, then `psql -U postgres -c "drop database zeenote"` and `create database zee
 applies each file once, in order, when it starts, and keeps the done ones in `schema_migrations`. Never edit a file
 that is already merged: the databases that ran it won't run it again.
 
-### Share it for a trial
+### Deploy
 
-A [Cloudflare quick tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/do-more-with-tunnels/trycloudflare/)
-gives the app on your computer a public `https://….trycloudflare.com` address while your computer and three windows are on:
-
-```cmd
-set ZEENOTE_BEHIND_CLOUDFLARE=1
-.venv\Scripts\python -m uvicorn api.main:app
-```
-
-```cmd
-cd web
-npm run build
-npm start
-```
-
-```cmd
-cloudflared tunnel --url http://localhost:3000
-```
-
-Limits to know:
-
-- **One password for everyone.** v1 has no real accounts: every person, in every company, signs in with the same
-  `ZEENOTE_PASSWORD`, so anyone who has it can sign in as anyone. Use it only with made-up data, never real reports, until
-  each person has a password of their own. Share the link only with people you trust, send the password privately, and change it after a trial. Never share the
-  admin's password. A sign-in lasts two weeks, and ten wrong passwords for one email from one place make it wait 15 minutes.
-  `ZEENOTE_BEHIND_CLOUDFLARE=1` tells the API that "one place" is the person's own address, which only Cloudflare knows; set
-  it only with the tunnel.
-- Without the local model, everything people write goes to Groq with the key in `.env`, and they share its daily limit.
-- `ZEENOTE_API_URL` (where the web app finds the API) is read by `npm run build`, not by `npm start`.
-- A quick tunnel cuts a request after about 100 seconds. If the AI is slow, writing a report can fail with "Something went
-  wrong (524)"; trying again usually works.
+The team's ZeeNote runs on Supabase (database), Render (API) and Cloudflare (web app). See [DEPLOY.md](DEPLOY.md).
 
 ## Project layout
 
