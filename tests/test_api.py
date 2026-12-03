@@ -8,13 +8,16 @@ from types import SimpleNamespace
 import pytest
 from dotenv import load_dotenv
 
-# The database in DATABASE_URL, but never its tables: each test makes a schema of its own in it and drops it after
+# A database of their own, never the team's: each test makes a schema in it and drops it after. On this computer it can be
+# the same database as DATABASE_URL, whose tables the tests never touch
 load_dotenv()
-TEST_URL = os.getenv("DATABASE_URL", "")
+TEST_URL = os.getenv("TEST_DATABASE_URL", "")
+if "supabase" in TEST_URL:
+    raise RuntimeError("TEST_DATABASE_URL must never be the team's database: use a Postgres on this computer")
 if not TEST_URL:
     if os.getenv("CI"):
-        raise RuntimeError("Set DATABASE_URL: the API tests need a Postgres database")
-    pytest.skip("Set DATABASE_URL in .env to a Postgres database to run the API tests", allow_module_level=True)
+        raise RuntimeError("Set TEST_DATABASE_URL: the API tests need a Postgres database")
+    pytest.skip("Set TEST_DATABASE_URL in .env to a Postgres database on this computer to run the API tests", allow_module_level=True)
 
 fastapi = pytest.importorskip("fastapi")
 psycopg = pytest.importorskip("psycopg")
@@ -114,6 +117,61 @@ def test_only_the_web_apps_own_addresses_may_call_it(database, monkeypatch):
             assert asks(other) is None
     finally:
         app.state.pool.close()
+
+
+def test_the_ai_work_holds_no_database_connection(client, monkeypatch):
+    pool, out, taken = client.app.state.pool, [0], []
+    getconn, putconn = pool.getconn, pool.putconn
+
+    def take(*args, **kwargs):
+        out[0] += 1
+        return getconn(*args, **kwargs)
+
+    def give_back(*args, **kwargs):
+        out[0] -= 1
+        return putconn(*args, **kwargs)
+
+    monkeypatch.setattr(pool, "getconn", take)
+    monkeypatch.setattr(pool, "putconn", give_back)
+    in_use = lambda: out[0]  # noqa: E731
+
+    def extract(notes, day: date, first_section: str):
+        taken.append(in_use())
+        return Draft(done=[Task("Fixed the login page", status="Merged")], plans=[Task("Write the tests")], no_blockers=True, notes=notes)
+
+    def run_checks(text, style, use_llm=True):
+        taken.append(in_use())
+        return []
+
+    monkeypatch.setattr(main, "extract", extract)
+    monkeypatch.setattr(main, "run_checks", run_checks)
+    mike = sign_in(client, "mike")
+    cova = team_id(client, mike, "Cova Team")
+    body = {"team_id": cova, "notes": "fixed the login page", "day": DAY, "reviewer": "Illia"}
+    assert client.post("/api/reports/write", headers=mike, json=body).status_code == 200
+    assert client.post("/api/reports/check", headers=mike, json={"team_id": cova, "text": "- **Today**"}).status_code == 200
+    assert taken == [0, 0, 0]  # writing (the notes, then the rules) and checking again: every connection back in the pool
+
+
+def test_a_hidden_nul_character_is_refused_not_a_crash(client):
+    assert client.post("/api/login", json={"email": "mike\x00@zeenote.ai", "password": "x"}).status_code == 422
+    illia = sign_in(client, "illia")
+    cova = team_id(client, illia, "Cova Team")
+    body = {"team_id": cova, "notes": "fixed\x00 the login page", "day": DAY}
+    assert client.post("/api/reports/write", headers=illia, json=body).status_code == 422
+    data = client.get(f"/api/teams/{cova}/template", headers=illia).json()
+    rule = {"id": "", "check": "llm", "title": "Names", "question": "Does it?", "known_terms": ["a\x00b"], "enabled": True}
+    assert client.put(f"/api/teams/{cova}/template", headers=illia, json={**data, "rules": [*data["rules"], rule]}).status_code == 422
+    dan = sign_in(client, "dan")
+    assert client.delete(f"/api/teams/{cova}/people/mike%00@zeenote.ai", headers=dan).status_code == 404
+
+
+def test_two_migrations_with_the_same_number_stop_the_start(tmp_path, monkeypatch):
+    for name in ("001_start.sql", "002_reports.sql", "002_notes.sql"):
+        (tmp_path / name).write_text("select 1", encoding="utf-8")
+    monkeypatch.setattr(db, "MIGRATIONS", tmp_path)
+    with pytest.raises(RuntimeError, match="same number"):
+        db.setup(TEST_URL)
 
 
 def test_wrong_password_and_no_token(client):

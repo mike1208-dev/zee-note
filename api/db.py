@@ -98,12 +98,15 @@ def setup(url: str = DATABASE_URL) -> None:
     """
     Applies the migrations that aren't applied yet, then adds the sample companies to a database without people.
     """
+    files = sorted(MIGRATIONS.glob("*.sql"))
+    versions = [int(file.name.split("_")[0]) for file in files]
+    if len(set(versions)) < len(versions):  # two branches that both added the next number: one would be skipped
+        raise RuntimeError(f"Two files in api/migrations/ have the same number: give the newer one the next free number. {[file.name for file in files]}")
     with connect(url) as db:
         db.execute("select pg_advisory_xact_lock(15)")  # two APIs starting at the same moment take turns
         db.execute("create table if not exists schema_migrations (version integer primary key, applied_at timestamptz not null default now())")
         done = {row["version"] for row in db.execute("select version from schema_migrations")}
-        for file in sorted(MIGRATIONS.glob("*.sql")):
-            version = int(file.name.split("_")[0])
+        for version, file in zip(versions, files):
             if version not in done:
                 db.execute(file.read_text(encoding="utf-8"))
                 db.execute("insert into schema_migrations (version) values (%s)", (version,))

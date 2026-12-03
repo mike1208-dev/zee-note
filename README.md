@@ -95,7 +95,11 @@ and put its address in `.env`:
 
 ```text
 DATABASE_URL=postgresql://postgres:<your password>@localhost:5432/zeenote
+TEST_DATABASE_URL=postgresql://postgres:<your password>@localhost:5432/zeenote
 ```
+
+`TEST_DATABASE_URL` is for the tests. It can be the same local database: each test works in a schema of its own and
+drops it after. It is never the team's database, even when `DATABASE_URL` is.
 
 Run the API and the web app, each in its own window:
 
@@ -158,8 +162,8 @@ npm run type-check
 npm run build
 ```
 
-The API tests use `DATABASE_URL` from `.env` (see Quick start), and skip without it. Each test makes a schema of its
-own in that database and drops it after, so the app's own tables and data are never touched.
+The API tests use `TEST_DATABASE_URL` from `.env` (see Quick start), and skip without it. Each test makes a schema of
+its own in that database and drops it after, so the app's own tables and data are never touched.
 
 GitHub Actions runs the same checks on every pull request and push to `develop` and `main`
 (`.github/workflows/ci.yml`), with a Postgres of its own. They need no API key or `.env`.
