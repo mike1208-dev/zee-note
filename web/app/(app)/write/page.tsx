@@ -81,6 +81,7 @@ export default function WritePage() {
   const [saving, setSaving] = useState(false);
   const [confirmingClear, setConfirmingClear] = useState(false);
   const clearButton = useRef<HTMLButtonElement>(null);
+  const notesBox = useRef<HTMLTextAreaElement>(null);
   // the team on screen now: a reply for a team that's no longer chosen is dropped, so it never shows under another team
   const teamNow = useRef<number | undefined>(undefined);
   teamNow.current = team?.id;
@@ -279,6 +280,7 @@ export default function WritePage() {
     setRendered(null);
     setTab("preview");
     setError("");
+    setTimeout(() => notesBox.current?.focus()); // the Clear button is gone, so the focus goes where the next notes are written
   }
 
   const edited = written !== null && text !== written.text;
@@ -331,7 +333,7 @@ export default function WritePage() {
                   </div>
                 )}
               </div>
-              <textarea rows={8} value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="e.g. fixed issue 95, pr 102 merged…" disabled={writing} aria-label="Your notes" />
+              <textarea ref={notesBox} rows={8} value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="e.g. fixed issue 95, pr 102 merged…" disabled={writing} aria-label="Your notes" />
               <div className="card-foot">
                 <div className="row" style={{ gap: 12 }}>
                   {/* easy to find for someone new: an accent button, and named in the empty report below */}

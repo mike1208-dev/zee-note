@@ -3,7 +3,7 @@
 import { usePathname, useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { api, ApiError, getToken, setToken, TOKEN, type Me, type Team } from "./api";
-import { removeAllDrafts } from "./drafts";
+import { removeAllDrafts, removeOldDrafts } from "./drafts";
 import type { IconName } from "@/components/Icon";
 
 const TEAM = "zeenote-team";
@@ -53,6 +53,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   const [error, setError] = useState("");
 
   useEffect(() => {
+    removeOldDrafts();
     if (!getToken()) {
       router.replace("/login");
       return;

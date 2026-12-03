@@ -14,7 +14,7 @@ export function loadDraft<T>(key: string): T | null {
   let saved = memory.get(key) as Saved<T> | undefined;
   try {
     const raw = localStorage.getItem(key);
-    saved = raw ? JSON.parse(raw) : undefined;
+    if (raw) saved = JSON.parse(raw); // with nothing stored, as when saving failed, the copy in memory stays
   } catch {}
   if (saved?.on === today()) return saved.draft;
   removeDraft(key); // an older day's draft
@@ -33,6 +33,19 @@ export function removeDraft(key: string) {
   memory.delete(key);
   try {
     localStorage.removeItem(key);
+  } catch {}
+}
+
+// At start-up: the drafts of earlier days, also of people who don't come back or whose sign-in ran out
+export function removeOldDrafts() {
+  try {
+    for (const key of Object.keys(localStorage).filter((key) => key.startsWith(PREFIX))) {
+      let on;
+      try {
+        on = JSON.parse(localStorage.getItem(key) ?? "null")?.on;
+      } catch {}
+      if (on !== today()) localStorage.removeItem(key);
+    }
   } catch {}
 }
 
