@@ -13,7 +13,7 @@ from psycopg.conninfo import make_conninfo
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from checker.store import YamlStore
+from checker.styles import load_styles
 from checker.writer import GREETING, Layout
 
 DATABASE_URL = os.getenv("DATABASE_URL") or ""
@@ -67,7 +67,7 @@ def default_template() -> dict:
     """
     What a new team starts with: the built-in daily report rules, all turned on, and the usual format.
     """
-    return {"rules": [{**rule, "enabled": True} for rule in YamlStore().list_styles()["daily_report"].rules], "layout": asdict(Layout())}
+    return {"rules": [{**rule, "enabled": True} for rule in load_styles()["daily_report"].rules], "layout": asdict(Layout())}
 
 
 def default_settings(reviewer: str = "") -> dict:

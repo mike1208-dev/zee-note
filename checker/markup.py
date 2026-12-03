@@ -11,13 +11,6 @@ EMOJI = {"date": "📅", "white_check_mark": "✅", "dart": "🎯", "constructio
 LINK = re.compile(r"\[([^\[\]]+)\]\((https?://[^\s()]+)\)|(https?://[^\s<>()\"]*[^\s<>()\".,;:!?])")
 
 
-def escape_markdown(text: str) -> str:
-    """
-    For text of the user in Streamlit's own Markdown.
-    """
-    return re.sub(r"([\\`*_{}\[\]()#+\-.!|~<>$:])", r"\\\1", text)
-
-
 def _emoji(text: str) -> str:
     return re.sub(r":(\w+):", lambda match: EMOJI.get(match[1], match[0]), text)
 

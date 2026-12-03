@@ -1,9 +1,8 @@
 from concurrent.futures import ThreadPoolExecutor
 
-import pandas as pd
 
 from checker import basic_checks, llm_checks, local_model
-from checker.result import ICONS, PASS, SKIP, CheckResult
+from checker.result import PASS, SKIP, CheckResult
 from checker.styles import Style
 
 
@@ -24,7 +23,7 @@ def run_checks(
     Runs every rule of the style on the text, and gives the results in the order of the rules. model: llm_checks.app_model() by default.
     """
     # the web app's local model is trained to write reports, not to check rules, and is slow at it: no AI checks with it
-    # until it's scored on them. A model chosen by name (the Streamlit pages) is still asked
+    # until it's scored on them. A model chosen by name (training's scoring, the tests) is still asked
     untrained = model is None and llm_checks.app_model() == local_model.MODEL_ID
     model = model or llm_checks.app_model()
     # whatever the rules are, a text that may hold a key or a password never goes to the AI service
@@ -68,17 +67,3 @@ def run_checks(
 def count(results: list[CheckResult], status: str) -> int:
     return sum(r.status == status for r in results)
 
-
-def summary(results: list[CheckResult]) -> str:
-    skipped = count(results, SKIP)
-    text = f"{count(results, PASS)} / {len(results) - skipped} rules passed"
-    return text + (f" ({skipped} skipped)" if skipped else "")
-
-
-def to_dataframe(results: list[CheckResult]) -> pd.DataFrame:
-    return pd.DataFrame(
-        [
-            {"Result": ICONS[r.status], "Rule": r.title, "Where": r.where, "Why / suggested fix": r.message}
-            for r in results
-        ]
-    )

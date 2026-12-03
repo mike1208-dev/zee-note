@@ -1,17 +1,11 @@
 import json
 from dataclasses import replace
 from datetime import date
-from html import unescape
 from types import SimpleNamespace
 
 import pytest
-from streamlit.testing.v1 import AppTest
 
-import checker.store
-import views.shared
-from checker import llm_checks
 from checker.report import run_checks
-from checker.store import YamlStore
 from checker.styles import Style, load_styles
 from checker.writer import (
     MAX_CHARS, NO_BLOCKERS, Layout, Settings, WriterError, _in_notes, _tasks, day_hours, extract, long_date, render, rules_for_layout, rules_for_report, settings_questions, unknown_terms,
@@ -43,20 +37,6 @@ class FakeClient:
             raise self.error
         content = self.answer if isinstance(self.answer, str) or self.answer is None else json.dumps(self.answer)
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
-
-
-class WriterAndChecker(FakeClient):
-    """
-    Answers the rule questions with pass.
-    """
-
-    def _create(self, **kwargs):
-        is_rule = "You sort an engineer" not in kwargs["messages"][-1]["content"]
-        answer, self.answer = self.answer, {"verdict": "pass", "reason": "fine", "quote": ""} if is_rule else self.answer
-        try:
-            return super()._create(**kwargs)
-        finally:
-            self.answer = answer
 
 
 def write(notes=NOTES, **changes):
@@ -621,210 +601,9 @@ def test_long_date(day, expected):
     assert long_date(date(2026, 11, day)).endswith(f"November {expected}")
 
 
-def test_write_page(monkeypatch):
-    monkeypatch.setattr(checker.store, "get_store", lambda: YamlStore())
-    client = WriterAndChecker()
-    monkeypatch.setattr(llm_checks, "default_client", lambda model: client)
-    at = AppTest.from_file("../views/write.py", default_timeout=30).run()
-
-    def shown(text):
-        return any(text in unescape(h.proto.body) for h in at.get("html"))
-
-    assert not at.exception and shown("The report shows up here")
-
-    def click(label):
-        next(b for b in at.button if b.label == label).click().run()
-        assert not at.exception
-
-    def report_text():
-        return at.text_area(key="report_text").value
-
-    def warned(text):
-        return any(text in w.value for w in at.warning)
-
-    def points():
-        return next(e.label for e in at.expander if "rules passed" in e.label)
-
-    # Required settings
-    click("Write daily report")
-    assert shown("Write your notes.") and shown("Write the reviewer's name.") and not client.calls
-    click("Use sample notes")
-    at.number_input(key="done_hours").set_value(None).run()
-    at.text_input(key="repo").input("not a link").run()
-    click("Write daily report")
-    assert shown("Write the hours for Yesterday.") and shown("Write a repo link") and not shown("Write your notes.") and not client.calls
-    at.text_input(key="reviewer").input("Sam").run()
-    at.number_input(key="done_hours").set_value(7.0).run()
-    at.text_input(key="repo").input("").run()
-    at.text_area(key="greeting").input("").run()  # optional
-    click("Write daily report")
-    assert not shown("zc-error") and "**Yesterday** (7 hours)" in report_text() and report_text().startswith("@Sam")
-    assert len(client.calls) == 1 + 5 and "to check" in points() and not at.warning  # the AI rules are checked at once
-    assert "8 of 8 rules passed" in points() and not any(b.label == "Check again" for b in at.button)
-
-    # Settings go into the report at once, without the AI
-    calls = len(client.calls)
-    at.selectbox(key="first_section").select("Weekend").run()
-    at.number_input(key="done_hours").set_value(3.5).run()
-    assert "**Weekend** (3.5 hours)" in report_text()
-    at.text_input(key="reviewer").input("").run()  # a missing one doesn't change the report
-    assert report_text().startswith("@Sam") and shown("Write the reviewer's name.")
-    at.text_input(key="reviewer").input("Sam").run()
-    at.text_input(key="repo").input("https://github.com/acme/app").run()
-    assert "- https://github.com/acme/app/pull/102 ― **Merged**" in report_text()
-    assert len(client.calls) == calls and "8 of 8 rules passed" in points()  # settings don't change the AI's results
-
-    # ... but never over the user's edits
-    edited = report_text() + "\n  - One more point"
-    at.text_area(key="report_text").input(edited).run()
-    assert not warned("Settings changed")
-    at.text_input(key="reviewer").input("Lina").run()
-    assert report_text() == edited and warned("Settings changed")
-    at.text_input(key="reviewer").input("Sam").run()
-    assert report_text() == edited and not warned("Settings changed")
-    at.text_input(key="reviewer").input("Lina").run()
-    click("Use the new settings (your edits will be lost)")
-    assert report_text().startswith("@Lina") and "One more point" not in report_text() and not warned("Settings changed")
-
-    # An edited report needs a new check
-    calls = len(client.calls)
-    at.text_area(key="report_text").input(edited).run()
-    assert "3 of 3 rules passed, 5 not checked yet" in points() and len(client.calls) == calls
-    click("Check again")
-    assert len(client.calls) == calls + 5 and "8 of 8 rules passed" in points()
-
-    at.text_area(key="report_text").input(edited + "\npassword: hunter22").run()
-    click("Check again")
-    assert any("wasn't sent" in e.value for e in at.error) and len(client.calls) == calls + 5
-
-    client.answer = {**ANSWER, "plans": []}
-    click("Write daily report")
-    assert any("Fill in" in e.value for e in at.error)
-
-    # A failed try must not leave the old report on the page
-    client.answer = "not json"
-    click("Write daily report")
-    assert at.error and not any(t.key == "report_text" for t in at.text_area)
-
-
-def test_the_page_is_locked_while_the_ai_writes(monkeypatch):
-    monkeypatch.setattr(checker.store, "get_store", lambda: YamlStore())
-    monkeypatch.setattr(llm_checks, "default_client", lambda model: WriterAndChecker())
-    at = AppTest.from_file("../views/write.py", default_timeout=30).run()
-    at.text_area(key="notes").input(NOTES)
-    at.text_input(key="reviewer").input("Sam").run()
-
-    import streamlit as st
-
-    seen = {}
-
-    def slow(notes, model, day, first_section):
-        seen.update(locked=st.session_state.writing, notes=notes)
-        raise WriterError("The AI service's limit is reached.")
-
-    monkeypatch.setattr("checker.writer.extract", slow)
-    monkeypatch.setattr(st, "rerun", lambda: st.stop())  # to see the page as it is during the writing
-    at.button(key="write").click().run()
-    assert seen == {"locked": True, "notes": NOTES}
-    assert at.button(key="write").disabled and at.button(key="write").label == "Writing..."
-    assert all(w.disabled for w in (*at.text_input, *at.text_area, *at.number_input, *at.selectbox, *at.date_input, *at.button))
-    monkeypatch.undo()
-    monkeypatch.setattr(checker.store, "get_store", lambda: YamlStore())
-    at.run()
-    assert not at.button(key="write").disabled and at.text_input(key="reviewer").value == "Sam"
-    assert any("limit is reached" in e.value for e in at.error)
-
-
-def test_the_rules_when_the_database_does_not_help(monkeypatch):
-    calls = []
-
-    class Store(YamlStore):
-        def list_styles(self):
-            calls.append(1)
-            raise checker.store.StoreError("Can't reach Supabase")
-
-    def warnings(store):
-        views.shared.clear_styles_cache()
-        monkeypatch.setattr(checker.store, "get_store", lambda: store)
-        monkeypatch.setattr(llm_checks, "default_client", lambda model: WriterAndChecker())
-        at = AppTest.from_file("../views/write.py", default_timeout=30).run()
-        at.text_area(key="notes").input(NOTES)
-        at.text_input(key="reviewer").input("Sam").run()
-        at.button(key="write").click().run()
-        at.run()
-        assert not at.exception and at.text_area(key="report_text") and any("8 of 8 rules" in e.label for e in at.expander)
-        return [w.value for w in at.warning]
-
-    assert any("Can't reach Supabase" in w for w in warnings(Store()))
-    assert len(calls) == 1  # asked only once
-
-    class Empty(YamlStore):
-        def list_styles(self):
-            return {}
-
-    assert any("built-in rules are used" in w for w in warnings(Empty()))
-    views.shared.clear_styles_cache()
-
-
-def test_the_write_page_opens_without_the_database(monkeypatch):
-    def unreachable():
-        raise AssertionError("The page asked for the rules")
-
-    monkeypatch.setattr(checker.store, "get_store", unreachable)
-    at = AppTest.from_file("../views/write.py", default_timeout=30).run()
-    assert not at.exception and at.text_area(key="notes")
-
-
-def test_the_report_date(monkeypatch):
-    monkeypatch.setattr(checker.store, "get_store", lambda: YamlStore())
-    monkeypatch.setattr(llm_checks, "default_client", lambda model: WriterAndChecker())
-    at = AppTest.from_file("../views/write.py", default_timeout=30).run()
-    assert at.session_state.day == at.session_state.default_day
-
-    # A new day changes the date, but not a chosen one or the one of a written report
-    at.session_state.default_day = at.session_state.day = date(2026, 1, 1)
-    at.run()
-    today = at.session_state.day
-    assert today > date(2026, 1, 1)
-    at.date_input(key="day").set_value(date(2026, 1, 5)).run()
-    assert at.run().session_state.day == date(2026, 1, 5)
-
-    at.text_area(key="notes").input(NOTES)
-    at.text_input(key="reviewer").input("Sam").run()
-    at.button(key="write").click().run()
-    assert "January 5th" in at.text_area(key="report_text").value
-    assert not any("sort the tasks" in m.value for m in at.markdown)
-    at.date_input(key="day").set_value(date(2026, 1, 6)).run()
-    assert "January 6th" in at.text_area(key="report_text").value and any("sort the tasks" in m.value for m in at.markdown)
-    at.session_state.default_day = date(2026, 1, 6)  # as after midnight
-    assert at.run().session_state.day == date(2026, 1, 6)
-
-
-def test_settings_stay_after_another_page():
-    def app():
-        import runpy
-
-        import streamlit as st
-
-        if not st.session_state.get("another_page"):
-            runpy.run_path("views/write.py")
-
-    at = AppTest.from_function(app, default_timeout=30).run()
-    at.date_input(key="day").set_value(date(2026, 1, 5))
-    at.number_input(key="done_hours").set_value(6.5)
-    at.number_input(key="plan_hours").set_value(None).run()
-    at.session_state.another_page = True
-    at.run()
-    assert not at.number_input
-    at.session_state.another_page = False
-    at.run()
-    assert at.date_input(key="day").value == date(2026, 1, 5)
-    assert at.number_input(key="done_hours").value == 6.5 and at.number_input(key="plan_hours").value is None
-
-
 def test_each_point_is_shown_once():
     from checker.result import CheckResult
-    from views.points import points_to_check
+    from checker.points import points_to_check
 
     def result(rule_id, status, message=""):
         return CheckResult(rule_id=rule_id, title="Rule", status=status, where="", message=message)
@@ -842,7 +621,7 @@ def test_questions_split_into_their_items():
     from pathlib import Path
 
     from checker.writer import _list_question
-    from views.points import ASKS, split_point
+    from checker.points import ASKS, split_point
 
     status = "What is the status (Done or In progress)?"
     assert split_point(_list_question(status, ["Task A", "Task B"])[0]) == {"ask": status, "items": ["Task A", "Task B"]}

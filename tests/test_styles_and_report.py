@@ -5,8 +5,7 @@ import pytest
 
 from checker import local_model
 from checker.basic_checks import CHECKS
-from checker.loader import read_document
-from checker.report import run_checks, summary
+from checker.report import count, run_checks
 from checker.result import FAIL, PASS, SKIP, WARN
 from checker.styles import Style, load_styles
 
@@ -42,7 +41,7 @@ def styles():
 
 
 def test_every_rule_file_loads_and_uses_known_checks(styles):
-    assert {"daily_report", "issue_pr", "work_plan"} <= set(styles)
+    assert set(styles) == {"daily_report"}  # the web app checks daily reports only
     for style in styles.values():
         assert style.rules, f"{style.id} has no rules"
         for rule in style.rules:
@@ -57,7 +56,7 @@ def test_run_checks_without_ai(styles):
     by_id = {r.rule_id: r for r in results}
     assert by_id["has_sections"].status == PASS
     assert by_id["concrete_tasks"].status == SKIP
-    assert summary(results).endswith("(5 skipped)")
+    assert count(results, SKIP) == 5  # the AI rules
 
 
 @pytest.mark.parametrize(
@@ -128,14 +127,15 @@ def test_a_fail_is_kept_without_known_terms():
     assert result.status == FAIL
 
 
-def test_a_document_with_a_secret_is_not_sent_to_the_ai_service(styles):
+def test_a_document_with_a_secret_is_not_sent_to_the_ai_service():
     client = FakeClient(json.dumps({"verdict": "pass", "reason": "", "quote": ""}))
+    style = Style(id="t", name="Test", rules=[{"id": "no_secrets", "check": "no_secrets"}, {"id": "clear", "check": "llm", "question": "Is it clear?"}])
     text = "## Summary\npassword: hunter22"
-    results = {r.rule_id: r for r in run_checks(text, styles["issue_pr"], client=client)}
-    assert results["no_secrets"].status == WARN and results["explains_why"].status == SKIP
+    results = {r.rule_id: r for r in run_checks(text, style, client=client)}
+    assert results["no_secrets"].status == WARN and results["clear"].status == SKIP
     assert not client.calls
 
-    run_checks(text, styles["issue_pr"], model=local_model.MODEL_ID, client=client)  # stays in the app
+    run_checks(text, style, model=local_model.MODEL_ID, client=client)  # stays in the app
     assert len(client.calls) == 1
 
 
@@ -143,24 +143,6 @@ def test_unknown_check_is_skipped_not_crashed():
     style = Style(id="t", name="Test", rules=[{"id": "x", "check": "spellcheck"}])
     [result] = run_checks("text", style, use_llm=False)
     assert result.status == SKIP
-
-
-def test_read_markdown_and_unsupported():
-    assert read_document("a.md", "﻿# Title".encode("utf-8")) == "# Title"
-    with pytest.raises(ValueError):
-        read_document("a.xlsx", b"")
-
-
-def test_read_docx_keeps_headings():
-    docx = pytest.importorskip("docx")
-    import io
-
-    document = docx.Document()
-    document.add_heading("Done", level=2)
-    document.add_paragraph("Fixed the login bug.")
-    buffer = io.BytesIO()
-    document.save(buffer)
-    assert read_document("a.docx", buffer.getvalue()) == "## Done\nFixed the login bug."
 
 
 def test_llm_check_asks_groq_for_json():

@@ -6,7 +6,7 @@ ZeeNote turns a team member's rough notes into a daily report in the team's own 
 notes, asks about anything that is missing or doubtful, and never makes things up. The goal is to run it on **our own trained
 AI**: a small model that sorts notes into the parts of a report, so notes can stay inside the company with no daily limit.
 
-> Some files still use the earlier name, ZeeChecker.
+> The training notebook of the rule checks (`training/zeechecker_lora.ipynb`) still uses the earlier name, ZeeChecker.
 
 ## Features
 
@@ -145,10 +145,10 @@ The team's ZeeNote runs on Supabase (database), Render (API) and Cloudflare (web
 | `checker/statuses.py` | Finds which statuses and PR or issue numbers the notes support |
 | `checker/markup.py` | The report's Markdown as HTML (preview) and in Slack's format (copy) |
 | `checker/report.py`, `basic_checks.py`, `llm_checks.py`, `validation.py` | Runs the rules, by code and by AI, and checks rules before they're saved |
-| `rules/*.yaml` | The built-in rules |
+| `checker/points.py` | The questions and failed rules a person still has to look at, each once |
+| `rules/daily_report.yaml` | The built-in rules of a daily report, which every new team starts with |
 | `training/` | Made-up notes with known answers, scoring, and the Colab training notebook |
 | `tests/` | pytest tests, with stand-ins for the AI: no API key or network needed |
-| `app.py`, `views/` | The first prototype, in Streamlit (see below) |
 
 ## Tests
 
@@ -209,13 +209,6 @@ run on our own server.
 | Reports with a wrong fact and no warning | At most 2 of 100 |
 | Right fields | Within 5 points of the best cloud model |
 | Time per report on our own server | Under 30 seconds |
-
-## The Streamlit prototype
-
-The first version runs as a single Streamlit page: `.venv\Scripts\python -m streamlit run app.py`, then open
-http://localhost:8501. Its rules can come from a Supabase database (`SUPABASE_URL`, `SUPABASE_KEY`, `EDITOR_PASSWORD` in
-`.env`, tables in `supabase/migrations/`), or from `rules/*.yaml` without one. The cloud models are set in `.env`
-(`GROQ_MODEL`, `GROQ_MODELS`); see `.env.example`.
 
 ## Privacy
 

@@ -3,21 +3,18 @@
 # Ready-made llama-cpp-python builds (PyPI only has the source code)
 --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
 
-streamlit==1.67.0
-pandas==3.1.1
+pandas==3.1.1          # tables of the training scores
 pyyaml==6.0.3
 python-dotenv==1.2.4   # read .env
 groq==1.7.0            # Groq cloud API for the AI checks
 llama-cpp-python==0.3.36  # runs the local model in the app
 huggingface-hub==2.4.0    # downloads the local model
-httpx==0.28.1          # Supabase REST API (rule database)
+httpx==0.28.1          # the API tests' client (fastapi.testclient)
 fastapi==0.165.0       # the web app's API (api/)
 uvicorn==0.54.0        # runs the API
 psycopg[binary]==3.2.9 # the API's Postgres database
 psycopg-pool==3.2.6    # keeps its connections open
 pydantic==2.14.4       # checks what the API is sent (api/main.py uses it directly)
 regex==2024.11.6       # runs the teams' own patterns with a time limit
-pdfplumber==0.11.10    # read .pdf
-python-docx==1.2.0     # read .docx
 
 pytest==9.2.0
