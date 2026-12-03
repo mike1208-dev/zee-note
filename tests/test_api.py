@@ -1,8 +1,10 @@
+import json
 import os
 import sqlite3
 import sys
 import tempfile
 from datetime import date
+from types import SimpleNamespace
 
 import pytest
 
@@ -13,7 +15,7 @@ fastapi = pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient  # noqa: E402
 
 from api import db, main  # noqa: E402
-from checker import local_model  # noqa: E402
+from checker import llm_checks, local_model  # noqa: E402
 from checker.writer import Draft, Task  # noqa: E402
 
 DAY = date.today().isoformat()  # a report must be within a year of today
@@ -218,6 +220,21 @@ def test_ai_rules_off_with_the_local_model_are_not_points(client, monkeypatch):
     assert skipped and local_model._client is None  # the model wasn't even loaded
     assert not any("not checked" in point for point in result["points"])  # nothing to answer
     assert result["summary"].endswith(f", {len(skipped)} not checked")
+
+
+def test_a_failed_rule_says_why_and_where(client, monkeypatch):
+    for name in ("LOCAL_MODEL_PATH", "LOCAL_MODEL_REPO", "LOCAL_MODEL_FILE"):
+        monkeypatch.delenv(name, raising=False)  # the AI rules run with Groq, here a stand-in that fails every rule
+    answer = json.dumps({"verdict": "fail", "reason": "The task has no status.", "quote": "Practiced the presentation"})
+    reply = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=answer))])
+    groq = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **kwargs: reply)))
+    monkeypatch.setattr(llm_checks, "default_client", lambda model=None: groq)
+    illia = sign_in(client, "illia")
+    app_team = team_id(client, illia, "Cova Team")
+    text = "- **Yesterday**\n  - Practiced the presentation\n- **Today**\n  - Write the tests\n- **Blockers**\n  - None"
+    result = client.post("/api/reports/check", headers=illia, json={"team_id": app_team, "text": text, "check_ai": True}).json()
+    rule = next(rule for rule in result["rules"] if rule["id"] == "status_or_result")
+    assert (rule["status"], rule["message"], rule["where"]) == ("FAIL", "The task has no status.", '"Practiced the presentation"')
 
 
 def test_reset(client):

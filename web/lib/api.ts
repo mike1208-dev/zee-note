@@ -72,8 +72,8 @@ export async function api<T>(path: string, options: { method?: string; body?: un
   } finally {
     clearTimeout(timer);
   }
-  // a gateway that gave up waiting: 504, or 524 from a Cloudflare tunnel after about 100 seconds
-  if (response.status === 504 || response.status === 524) throw new ApiError(TOO_LONG, response.status);
+  // the AI calls (with a timeout) through a gateway that gave up waiting: 504, or 524 from a Cloudflare tunnel after about 100 s
+  if (options.timeout && (response.status === 504 || response.status === 524)) throw new ApiError(TOO_LONG, response.status);
   if (response.status === 401 && path !== "/login" && typeof window !== "undefined") {
     // signed out, maybe in another tab: back to signing in, from any page
     setToken("");
