@@ -5,6 +5,7 @@ import { api, ApiError } from "@/lib/api";
 import { Icon } from "@/components/Icon";
 import { PageHead } from "@/components/Shell";
 import { Spinner } from "@/components/Spinner";
+import { ToastMessage, useToast } from "@/components/Toast";
 
 type Company = { id: number; name: string; owner: string; people: number; teams: number; reports: number; reports_today: number };
 type NewCompany = { name: string; owner_name: string; owner_email: string };
@@ -19,7 +20,7 @@ export default function ConsolePage() {
   const [problems, setProblems] = useState<Partial<NewCompany>>({});
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState("");
-  const [toast, setToast] = useState("");
+  const [toast, setToast] = useToast(4000);
 
   // throws when it fails, so adding a company only says it's done once the list shows it
   async function load() {
@@ -29,12 +30,6 @@ export default function ConsolePage() {
   useEffect(() => {
     load().catch((e) => setError(e.message));
   }, []);
-
-  useEffect(() => {
-    if (!toast) return;
-    const timer = setTimeout(() => setToast(""), 4000);
-    return () => clearTimeout(timer);
-  }, [toast]);
 
   async function add(event: React.FormEvent) {
     event.preventDefault();
@@ -59,7 +54,7 @@ export default function ConsolePage() {
     setBusy(false);
     try {
       await load();
-      setToast(`${created.name} is added. Its owner signs in with the shared password.`);
+      setToast({ text: `${created.name} is added. Its owner signs in with the shared password.` });
     } catch (e) {
       setError(`${created.name} is added, but the list couldn't be loaded again: ${(e as Error).message}`);
     }
@@ -149,7 +144,7 @@ export default function ConsolePage() {
           </>
         )}
       </main>
-      {toast && <div className="toast" role="status"><Icon name="check" size={15} />{toast}</div>}
+      <ToastMessage toast={toast} onClose={() => setToast(null)} />
     </>
   );
 }
