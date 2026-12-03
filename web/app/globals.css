@@ -178,8 +178,13 @@ label.check input { width: auto; min-height: 0; accent-color: var(--main); }
 .markdown { border: 0; border-radius: 0; box-shadow: none !important; padding: 18px 20px; font: 13px/1.6 var(--mono); min-height: 360px; background: transparent; }
 .meter { height: 6px; border-radius: 99px; background: var(--line); overflow: hidden; width: 120px; }
 .meter i { display: block; height: 100%; background: var(--ok); border-radius: inherit; }
-.rules { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 18px; font-size: 13px; }
+.rules { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; font-size: 13px; }
 .rules li { display: flex; gap: 8px; align-items: center; }
+.rules li:has(.why) { align-items: flex-start; }
+.rules .strong { font-weight: 600; }
+.rules .why { display: block; margin-top: 2px; color: var(--soft); font-size: 12.5px; }
+.waiting-line { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; padding: 10px 20px; border-top: 1px solid var(--line); font-size: 13px; color: var(--soft); }
+.spinner.sm { display: inline-block; width: 14px; height: 14px; margin: 0; border-width: 2px; }
 .points { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 4px; }
 .empty { display: grid; justify-items: center; gap: 6px; text-align: center; padding: 44px 24px; color: var(--soft); }
 .empty .icon-ring { width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center; background: var(--surface-2); border: 1px solid var(--line); color: var(--faint); margin-bottom: 6px; }
@@ -226,7 +231,6 @@ details summary { cursor: pointer; }
   .write, .cols2 { grid-template-columns: 1fr; }
   .write > aside { position: static; }
   .cols4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .rules { grid-template-columns: 1fr; }
   .steps .label { display: none; }
 }
 .scrim { display: none; }
