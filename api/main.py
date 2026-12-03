@@ -52,7 +52,30 @@ def markup(text: str) -> dict:
     return {"html": to_html(text), "slack": to_slack(text)}
 
 
-class Login(BaseModel):
+def has_nul(value) -> bool:
+    if isinstance(value, str):
+        return "\x00" in value
+    if isinstance(value, dict):
+        return any(has_nul(key) or has_nul(item) for key, item in value.items())
+    if isinstance(value, list):
+        return any(has_nul(item) for item in value)
+    return False
+
+
+class In(BaseModel):
+    """
+    What the web app sends. Postgres can't keep the hidden character NUL in text, so a request with one gets a 422, not a 500.
+    """
+
+    @model_validator(mode="before")
+    @classmethod
+    def no_nul(cls, data):
+        if has_nul(data):
+            raise ValueError("The text has a hidden character (NUL) that can't be saved. Remove it and try again.")
+        return data
+
+
+class Login(In):
     email: str
     password: str
 
@@ -71,7 +94,7 @@ def one_line(value: str) -> str:
     return " ".join(value.split())
 
 
-class WriteIn(BaseModel):
+class WriteIn(In):
     team_id: int
     notes: str = Field(max_length=10_000)  # the writer itself takes up to 8,000 and says so
     day: date
@@ -93,18 +116,18 @@ class WriteIn(BaseModel):
         return one_line(value)
 
 
-class CheckIn(BaseModel):
+class CheckIn(In):
     team_id: int
     text: str = Field(max_length=LONGEST_REPORT)
     questions: list[Answer] = Field([], max_length=50)
     check_ai: bool = True
 
 
-class TextIn(BaseModel):
+class TextIn(In):
     text: str = Field(max_length=LONGEST_REPORT)
 
 
-class ReportIn(BaseModel):
+class ReportIn(In):
     team_id: int
     day: date
     notes: str = Field("", max_length=12_000)  # the notes with the answers
@@ -113,14 +136,14 @@ class ReportIn(BaseModel):
     _day = field_validator("day")(near_today)
 
 
-class Rule(BaseModel, extra="allow"):
+class Rule(In, extra="allow"):
     id: str
     check: str
     title: str = ""
     enabled: bool = True
 
 
-class LayoutIn(BaseModel):
+class LayoutIn(In):
     """
     The team's format of the report: its section names and a few details. See Layout.
     """
@@ -167,7 +190,7 @@ def email_address(value: str, problem: str) -> str:
     return value
 
 
-class CompanyIn(BaseModel):
+class CompanyIn(In):
     name: str
 
     @field_validator("name")
@@ -191,7 +214,7 @@ class NewCompanyIn(CompanyIn):
         return email_address(email, "Write the owner's email, such as nora@northwind.ai.")
 
 
-class TeamIn(BaseModel):
+class TeamIn(In):
     name: str
 
     @field_validator("name")
@@ -200,7 +223,7 @@ class TeamIn(BaseModel):
         return plain_text(name, "Write the team's name, up to 40 characters.", 40)
 
 
-class MemberIn(BaseModel):
+class MemberIn(In):
     name: str
     email: str
     role: Literal["Manager", "Member"] = "Member"
@@ -227,7 +250,7 @@ def unique(message: str):
         raise HTTPException(422, message) from e
 
 
-class TemplateIn(BaseModel):
+class TemplateIn(In):
     rules: list[Rule]
     layout: LayoutIn = LayoutIn()
 
@@ -256,7 +279,7 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
     db.setup(url)
     app = FastAPI(title="ZeeNote API", lifespan=lifespan)
     app.state.database_url = url
-    # Connections kept open, so a request doesn't wait for a new one. Writing a report holds one while the AI works
+    # Connections kept open, so a request doesn't wait for a new one. The calls that wait for the AI give theirs back first
     app.state.pool = ConnectionPool(url, min_size=1, max_size=10, kwargs={"row_factory": dict_row}, open=True)
 
     def database(request: Request):
@@ -267,6 +290,17 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
     Database = Depends(database, scope="function")
 
     def signed_in(authorization: str = Header(""), conn: psycopg.Connection = Database) -> dict:
+        return user_of(conn, authorization)
+
+    def signed_in_briefly(authorization: str = Header("")) -> dict:
+        """
+        For the calls that wait for the AI, up to two minutes: the connection goes back to the pool at once, so ten
+        reports written at the same time don't keep everyone else from signing in.
+        """
+        with app.state.pool.connection() as conn:
+            return user_of(conn, authorization)
+
+    def user_of(conn, authorization: str) -> dict:
         token = authorization.removeprefix("Bearer ").strip()
         user = conn.execute(
             "select users.* from sessions join users using (email) where token = %s and sessions.created_at > now() - make_interval(days => %s)", (token, SESSION_DAYS)
@@ -449,7 +483,7 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
         Takes someone out of the team. Their reports and their place in the company stay.
         """
         owns_team(conn, user, team_id)
-        if not conn.execute("delete from members where team_id = %s and email = %s", (team_id, email.lower())).rowcount:
+        if "\x00" in email or not conn.execute("delete from members where team_id = %s and email = %s", (team_id, email.lower())).rowcount:
             raise HTTPException(404, "They aren't in this team.")
         if not conn.execute("select 1 from members where email = %s", (email.lower(),)).fetchone():
             conn.execute("delete from sessions where email = %s", (email.lower(),))  # in no team any more: signed out
@@ -499,9 +533,11 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
         return {"id": company_id, "name": body.name}
 
     @app.post("/api/reports/write")
-    def write(body: WriteIn, user=Depends(signed_in), conn: psycopg.Connection = Database):
-        in_team(conn, user, body.team_id)
-        data = template(conn, body.team_id)
+    def write(body: WriteIn, user=Depends(signed_in_briefly)):
+        # a connection only to read and to save, not while the AI works
+        with app.state.pool.connection() as conn:
+            in_team(conn, user, body.team_id)
+            data = template(conn, body.team_id)
         repo, reviewer = body.repo.strip().rstrip("/"), body.reviewer.strip().lstrip("@")
         if repo and not REPO.fullmatch(repo):
             raise HTTPException(422, "Write a repo link such as https://github.com/acme/app, or leave it empty.")
@@ -518,20 +554,22 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
         if terms := unknown_terms(draft, known):
             questions.append("A reader who isn't technical may not know: " + ", ".join(terms))
         result = {"notes": notes, "day": body.day.isoformat(), "text": text, "questions": questions, **checked(text, data, questions, body.check_ai, edited=False)}
-        # last, after the AI's work: the row stays locked until the reply
-        conn.execute(
-            "insert into settings (email, team_id, data) values (%s, %s, %s) on conflict (email, team_id) do update set data = excluded.data",
-            (user["email"], body.team_id, Jsonb(mine)),
-        )
+        with app.state.pool.connection() as conn:
+            conn.execute(
+                "insert into settings (email, team_id, data) values (%s, %s, %s) on conflict (email, team_id) do update set data = excluded.data",
+                (user["email"], body.team_id, Jsonb(mine)),
+            )
         return result
 
     @app.post("/api/reports/check")
-    def check(body: CheckIn, user=Depends(signed_in), conn: psycopg.Connection = Database):
+    def check(body: CheckIn, user=Depends(signed_in_briefly)):
         """
         Checks an edited report again. The questions of the first check stay, unless the edits answered them.
         """
-        in_team(conn, user, body.team_id)
-        return checked(body.text, template(conn, body.team_id), body.questions, body.check_ai, edited=True)
+        with app.state.pool.connection() as conn:  # given back before the AI rules run
+            in_team(conn, user, body.team_id)
+            data = template(conn, body.team_id)
+        return checked(body.text, data, body.questions, body.check_ai, edited=True)
 
     @app.post("/api/template/preview")
     def preview(body: LayoutIn, user=Depends(signed_in)):
