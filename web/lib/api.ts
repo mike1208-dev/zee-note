@@ -58,7 +58,7 @@ export async function api<T>(path: string, options: { method?: string; body?: un
   const stop = new AbortController();
   const timer = options.timeout ? setTimeout(() => stop.abort(), options.timeout) : undefined;
   let response: Response;
-  let data: any; // the API's JSON, of any shape
+  let data: unknown; // the API's JSON: the answer, or the error with its detail
   try {
     response = await fetch(`/api${path}`, {
       method: options.method ?? (options.body === undefined ? "GET" : "POST"),
@@ -80,7 +80,7 @@ export async function api<T>(path: string, options: { method?: string; body?: un
     window.location.replace("/login");
   }
   if (!response.ok) {
-    const detail = data?.detail;
+    const detail = (data as { detail?: unknown } | null)?.detail;
     // FastAPI lists the wrong fields when the body doesn't fit
     const items: { loc?: unknown[]; msg: string }[] = Array.isArray(detail) ? detail : [];
     const text = (item: { msg: string }) => String(item.msg).replace(/^Value error, /, "");
