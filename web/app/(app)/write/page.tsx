@@ -85,7 +85,9 @@ export default function WritePage() {
   const [saving, setSaving] = useState(false);
   // the team on screen now: a reply for a team that's no longer chosen is dropped, so it never shows under another team
   const teamNow = useRef<number | undefined>(undefined);
-  teamNow.current = team?.id;
+  useEffect(() => {
+    teamNow.current = team?.id; // once the new team is on screen: React doesn't allow changing a ref while it draws
+  }, [team]);
 
   // Each team's report starts from what this person used last time
   useEffect(() => {

@@ -41,9 +41,11 @@ export default function TemplatesPage() {
   const [newRule, setNewRule] = useState({ title: "", question: "" });
   const [loadedFor, setLoadedFor] = useState(0); // the team whose template the page shows
   const teamNow = useRef<number | undefined>(undefined);
-  teamNow.current = team?.id;
+  useEffect(() => {
+    teamNow.current = team?.id; // once the new team is on screen: React doesn't allow changing a ref while it draws
+  }, [team]);
 
-  function use(result: SavedTemplate) {
+  function showTemplate(result: SavedTemplate) {
     setSaved(result);
     setRules(result.rules);
     setLayout(result.layout);
@@ -59,7 +61,7 @@ export default function TemplatesPage() {
     api<SavedTemplate>(`/teams/${team.id}/template`)
       .then((result) => {
         if (stale) return;
-        use(result);
+        showTemplate(result);
         const kept = unsaved.get(team.id);
         if (kept) {
           setRules(kept.rules);
@@ -108,7 +110,7 @@ export default function TemplatesPage() {
     try {
       const result = await api<SavedTemplate>(path, { method: body ? "PUT" : "POST", body });
       unsaved.delete(forTeam);
-      if (teamNow.current === forTeam) use(result);
+      if (teamNow.current === forTeam) showTemplate(result);
       setToast({ text: `Saved. New reports of the ${name} use it now.` });
     } catch (e) {
       if (teamNow.current === forTeam) setError((e as Error).message);

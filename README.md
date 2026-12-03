@@ -161,10 +161,17 @@ Limits to know:
 ## Tests
 
 ```cmd
+.venv\Scripts\python -m pip install ruff==0.12.0
+.venv\Scripts\python -m ruff check .
 .venv\Scripts\python -m pytest -q
 cd web
+npm run lint
 npm run type-check
+npm run build
 ```
+
+GitHub Actions runs the same checks on every pull request and push to `develop` and `main`
+(`.github/workflows/ci.yml`). They need no API key or `.env`.
 
 ## Report rules
 
@@ -231,4 +238,4 @@ http://localhost:8501. Its rules can come from a Supabase database (`SUPABASE_UR
 - Never push directly to `main` or `develop`: every change goes through a pull request into `develop`.
 - Pull request titles use the same style as commits. The description has `## What changed` and `## How tested` (say plainly
   what you couldn't test), and ends with `Closes #<issue>`, or `Part of #<issue>` when it does only part of it.
-- Run the tests and the type check before opening a pull request.
+- Run the checks in [Tests](#tests) before opening a pull request. CI runs them again, and a red check must be fixed before merging.
