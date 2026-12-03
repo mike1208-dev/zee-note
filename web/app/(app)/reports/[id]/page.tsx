@@ -9,23 +9,18 @@ import { useSession } from "@/lib/session";
 import { Icon } from "@/components/Icon";
 import { PageHead } from "@/components/Shell";
 import { Spinner } from "@/components/Spinner";
+import { ToastMessage, useToast } from "@/components/Toast";
 
 export default function ReportPage() {
   const { id } = useParams<{ id: string }>();
   const { me } = useSession();
   const [report, setReport] = useState<Report | null>(null);
   const [error, setError] = useState("");
-  const [toast, setToast] = useState("");
+  const [toast, setToast] = useToast();
   const [confirming, setConfirming] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const router = useRouter();
   const deleteButton = useRef<HTMLButtonElement>(null);
-
-  useEffect(() => {
-    if (!toast) return;
-    const timer = setTimeout(() => setToast(""), 3000);
-    return () => clearTimeout(timer);
-  }, [toast]);
 
   function cancelDelete() {
     setConfirming(false);
@@ -39,7 +34,7 @@ export default function ReportPage() {
   async function copy() {
     if (!report) return;
     const copied = await copyReport(report);
-    setToast(copied ? "Copied. Paste it into Slack." : "This browser didn't allow copying.");
+    setToast(copied ? { text: "Copied. Paste it into Slack." } : { text: "This browser didn't allow copying.", bad: true });
   }
 
   async function remove() {
@@ -122,7 +117,7 @@ export default function ReportPage() {
           </div>
         )}
       </main>
-      {toast && <div className="toast" role="status"><Icon name="check" size={15} />{toast}</div>}
+      <ToastMessage toast={toast} onClose={() => setToast(null)} />
     </>
   );
 }

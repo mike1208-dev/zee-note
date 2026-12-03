@@ -6,6 +6,7 @@ import { useSession } from "@/lib/session";
 import { Icon } from "@/components/Icon";
 import { PageHead } from "@/components/Shell";
 import { Spinner } from "@/components/Spinner";
+import { ToastMessage, useToast } from "@/components/Toast";
 
 const own = (rule: Rule) => rule.id === "" || rule.id.startsWith("custom_");
 
@@ -36,13 +37,15 @@ export default function TemplatesPage() {
   const [preview, setPreview] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [toast, setToast] = useState("");
+  const [toast, setToast] = useToast();
   const [newRule, setNewRule] = useState({ title: "", question: "" });
   const [loadedFor, setLoadedFor] = useState(0); // the team whose template the page shows
   const teamNow = useRef<number | undefined>(undefined);
-  teamNow.current = team?.id;
+  useEffect(() => {
+    teamNow.current = team?.id; // once the new team is on screen: React doesn't allow changing a ref while it draws
+  }, [team]);
 
-  function use(result: SavedTemplate) {
+  function showTemplate(result: SavedTemplate) {
     setSaved(result);
     setRules(result.rules);
     setLayout(result.layout);
@@ -58,7 +61,7 @@ export default function TemplatesPage() {
     api<SavedTemplate>(`/teams/${team.id}/template`)
       .then((result) => {
         if (stale) return;
-        use(result);
+        showTemplate(result);
         const kept = unsaved.get(team.id);
         if (kept) {
           setRules(kept.rules);
@@ -98,12 +101,6 @@ export default function TemplatesPage() {
     return () => clearTimeout(timer);
   }, [layout]);
 
-  useEffect(() => {
-    if (!toast) return;
-    const timer = setTimeout(() => setToast(""), 3000);
-    return () => clearTimeout(timer);
-  }, [toast]);
-
   if (!team) return <main className="content"><p className="soft">There are no teams yet.</p></main>;
 
   async function save(path: string, body?: Template) {
@@ -113,8 +110,8 @@ export default function TemplatesPage() {
     try {
       const result = await api<SavedTemplate>(path, { method: body ? "PUT" : "POST", body });
       unsaved.delete(forTeam);
-      if (teamNow.current === forTeam) use(result);
-      setToast(`Saved. New reports of the ${name} use it now.`);
+      if (teamNow.current === forTeam) showTemplate(result);
+      setToast({ text: `Saved. New reports of the ${name} use it now.` });
     } catch (e) {
       if (teamNow.current === forTeam) setError((e as Error).message);
     } finally {
@@ -266,7 +263,7 @@ export default function TemplatesPage() {
           </fieldset>
         )}
       </main>
-      {toast && <div className="toast" role="status"><Icon name="check" size={15} />{toast}</div>}
+      <ToastMessage toast={toast} onClose={() => setToast(null)} />
     </>
   );
 }

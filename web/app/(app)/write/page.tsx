@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { api, type Checked, type Layout, type MySettings, type RuleResult, type SavedTemplate, type Written } from "@/lib/api";
 import { copyReport } from "@/lib/copy";
+import { draftKey, loadDraft, removeDraft, saveDraft, today } from "@/lib/drafts";
 import { useSession } from "@/lib/session";
 import { Questions, answersAsNotes } from "@/components/Questions";
 import { RuleList } from "@/components/RuleList";
@@ -11,6 +12,7 @@ import { Waiting, WaitingLine } from "@/components/Waiting";
 import { Icon } from "@/components/Icon";
 import { Select } from "@/components/Select";
 import { PageHead } from "@/components/Shell";
+import { ToastMessage, useToast } from "@/components/Toast";
 
 const SAMPLE = `issue 95 fix booking list shows the wrong date, pr 102 merged
 issue 96 feat send an email when the password is reset, pr 101 in review
@@ -21,17 +23,13 @@ blocker: waiting for QA validation on staging`;
 // A little under the 120 seconds Next waits for the API (next.config.ts), so the page can say what happened
 const AI_TIMEOUT = 115_000;
 
-const today = () => new Date().toLocaleDateString("sv"); // YYYY-MM-DD in this computer's time zone
-
 type Rendered = { text: string; html: string; slack: string };
 
 type Field = "reviewer" | "day" | "done" | "plan" | "repo" | "greeting";
 const REPO = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/?$/; // as REPO in api/main.py
 
-// What a person was doing in each team, so switching teams or pages loses nothing. Kept in memory only:
-// reloading the page starts again from empty
+// What a person was doing in each team, so switching teams or pages, or reloading the page, loses nothing (lib/drafts.ts)
 type Draft = { notes: string; asked: Written | null; answers: Record<string, string>; written: Written | null; checked: Checked | null; text: string; rendered: Rendered | null };
-const drafts = new Map<string, Draft>();
 
 // The AI rules that look at the same thing as a question (as SAME_POINT in views/points.py)
 const SAME_POINT: Record<string, string> = { status_or_result: "What is the status", concrete_tasks: "What exactly", terms_explained: "A reader who", real_blockers: "Do you have any blockers" };
@@ -82,13 +80,18 @@ export default function WritePage() {
   const [rendered, setRendered] = useState<Rendered | null>(null);
   const [tab, setTab] = useState<"preview" | "markdown">("preview");
   const [showRules, setShowRules] = useState(false);
-  const [toast, setToast] = useState("");
+  const [toast, setToast] = useToast();
   const [problems, setProblems] = useState<Partial<Record<Field, string>>>({});
   const [layout, setLayout] = useState<Layout | null>(null); // the team's format: which settings its reports use
   const [saving, setSaving] = useState(false);
+  const [confirmingClear, setConfirmingClear] = useState(false);
+  const clearButton = useRef<HTMLButtonElement>(null);
+  const notesBox = useRef<HTMLTextAreaElement>(null);
   // the team on screen now: a reply for a team that's no longer chosen is dropped, so it never shows under another team
   const teamNow = useRef<number | undefined>(undefined);
-  teamNow.current = team?.id;
+  useEffect(() => {
+    teamNow.current = team?.id; // once the new team is on screen: React doesn't allow changing a ref while it draws
+  }, [team]);
 
   // Each team's report starts from what this person used last time
   useEffect(() => {
@@ -104,8 +107,8 @@ export default function WritePage() {
       .catch((e) => !stale && setError(e.message));
     setLayout(null);
     api<SavedTemplate>(`/teams/${team.id}/template`).then((data) => !stale && setLayout(data.layout)).catch(() => {});
-    const key = `zeenote-draft-${me.email}-${team.id}`;
-    const saved = drafts.get(key);
+    const key = draftKey(me.email, team.id);
+    const saved = loadDraft<Draft>(key);
     setNotes(saved?.notes ?? "");
     setAsked(saved?.asked ?? null);
     setAnswers(saved?.answers ?? {});
@@ -116,15 +119,18 @@ export default function WritePage() {
     setTab("preview");
     setError("");
     setFailed("");
+    setConfirmingClear(false);
     setDraftOf(key);
     return () => {
       stale = true;
     };
   }, [team, me.email]);
 
-  // Saved only once the team's own draft is shown, so one team's work is never kept as another's
+  // Saved only once the team's own draft is shown, so one team's work is never kept as another's. An empty page keeps none
   useEffect(() => {
-    if (team && draftOf === `zeenote-draft-${me.email}-${team.id}`) drafts.set(draftOf, { notes, asked, answers, written, checked, text, rendered });
+    if (!team || draftOf !== draftKey(me.email, team.id)) return;
+    if (notes || asked || written) saveDraft<Draft>(draftOf, { notes, asked, answers, written, checked, text, rendered });
+    else removeDraft(draftOf);
   }, [team, me.email, draftOf, notes, asked, answers, written, checked, text, rendered]);
 
   // The preview follows the edits, a moment after typing stops
@@ -135,12 +141,6 @@ export default function WritePage() {
     }, 400);
     return () => clearTimeout(timer);
   }, [text, written, rendered]);
-
-  useEffect(() => {
-    if (!toast) return;
-    const timer = setTimeout(() => setToast(""), 3000);
-    return () => clearTimeout(timer);
-  }, [toast]);
 
   if (!team) return <main className="content"><p className="soft">You aren&apos;t in a team yet. Ask your company&apos;s owner to add you.</p></main>;
 
@@ -254,7 +254,7 @@ export default function WritePage() {
       if (result.rules.some((rule) => problem(rule) && !checked?.rules.some((old) => old.id === rule.id && problem(old)))) setShowRules(true);
       setChecked(result);
     } catch (e) {
-      if (teamNow.current === forTeam) setToast((e as Error).message);
+      if (teamNow.current === forTeam) setToast({ text: (e as Error).message, bad: true });
     } finally {
       setChecking(false);
     }
@@ -268,13 +268,35 @@ export default function WritePage() {
     const copied = await copyReport({ text, html: fresh?.html, slack: fresh?.slack });
     try {
       const { replaced } = await api<{ replaced: boolean }>("/reports", { body: { team_id: team!.id, day: written!.day, notes: written!.notes, text } }); // with the answers, for the day it was written for
+      removeDraft(draftOf); // it's in My reports now. The page keeps it until another page or a reload
       const kept = replaced ? "This day's report in My reports is updated." : "It's saved in My reports.";
-      setToast(copied ? `Copied. Paste it into Slack. ${kept}` : `${kept} This browser didn't allow copying, so copy it from Edit.`);
+      setToast(copied ? { text: `Copied. Paste it into Slack. ${kept}` } : { text: `${kept} This browser didn't allow copying, so copy it from Edit.`, bad: true });
     } catch (e) {
-      setToast(`${copied ? "Copied" : "Not copied"}, but not saved: ${(e as Error).message}`);
+      setToast({ text: `${copied ? "Copied" : "Not copied"}, but not saved: ${(e as Error).message}`, bad: true });
     } finally {
       setSaving(false);
     }
+  }
+
+  function cancelClear() {
+    setConfirmingClear(false);
+    setTimeout(() => clearButton.current?.focus()); // back where the person was, once the button is shown again
+  }
+
+  // Starts again from empty notes, once the person said yes. The report settings stay
+  function clearDraft() {
+    setConfirmingClear(false);
+    setNotes("");
+    setAsked(null);
+    setAnswers({});
+    setWritten(null);
+    setChecked(null);
+    setText("");
+    setRendered(null);
+    setTab("preview");
+    setError("");
+    setFailed("");
+    setTimeout(() => notesBox.current?.focus()); // the Clear button is gone, so the focus goes where the next notes are written
   }
 
   const edited = written !== null && text !== written.text;
@@ -309,8 +331,25 @@ export default function WritePage() {
                     <p className="soft small">What you did, what you&apos;ll do, and any blockers. Any order is fine.</p>
                   </div>
                 </div>
+                {(notes || asked || written) && !confirmingClear && (
+                  <button ref={clearButton} type="button" className="btn sm ghost" onClick={() => setConfirmingClear(true)} disabled={writing}>
+                    <Icon name="trash" size={14} /> Clear
+                  </button>
+                )}
+                {/* asked in the page, not in the browser's own box, as Delete on a report */}
+                {(notes || asked || written) && confirmingClear && (
+                  <div className="confirm" role="alert">
+                    <span>Clear everything?</span>
+                    <button type="button" className="btn sm" onClick={cancelClear} autoFocus>
+                      Cancel
+                    </button>
+                    <button type="button" className="btn sm danger-solid" onClick={clearDraft}>
+                      Clear
+                    </button>
+                  </div>
+                )}
               </div>
-              <textarea rows={8} value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="e.g. fixed issue 95, pr 102 merged…" disabled={writing} aria-label="Your notes" />
+              <textarea ref={notesBox} rows={8} value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="e.g. fixed issue 95, pr 102 merged…" disabled={writing} aria-label="Your notes" />
               <div className="card-foot">
                 <div className="row" style={{ gap: 12 }}>
                   {/* easy to find for someone new: an accent button, and named in the empty report below */}
@@ -488,7 +527,7 @@ export default function WritePage() {
           </aside>
         </form>
       </main>
-      {toast && <div className="toast" role="status"><Icon name="check" size={15} />{toast}</div>}
+      <ToastMessage toast={toast} onClose={() => setToast(null)} />
     </>
   );
 }
