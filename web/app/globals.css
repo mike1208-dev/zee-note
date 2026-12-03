@@ -188,6 +188,9 @@ label.check input { width: auto; min-height: 0; accent-color: var(--main); }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2s; } }
 .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); display: flex; gap: 8px; align-items: center; background: var(--text); color: var(--bg); padding: 10px 16px; border-radius: 10px; font-weight: 500; font-size: 13.5px; box-shadow: var(--shadow-lg); z-index: 10; max-width: calc(100% - 32px); }
+.toast.bad { background: var(--bad-soft); color: var(--bad); border: 1px solid var(--bad); }
+.toast-close { display: grid; place-items: center; margin: -4px -6px -4px 4px; padding: 4px; border: 0; border-radius: 6px; background: none; cursor: pointer; }
+.toast-close:hover { background: color-mix(in srgb, currentColor 12%, transparent); }
 
 /* My reports */
 .report-list { list-style: none; margin: 0; padding: 0; }

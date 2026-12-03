@@ -9,6 +9,7 @@ const PATHS = {
   back: "m15 18-6-6 6-6",
   next: "m9 18 6-6-6-6",
   check: "M20 6 9 17l-5-5",
+  close: "M18 6 6 18M6 6l12 12",
   arrow: "M5 12h14M13 6l6 6-6 6",
   copy: "M9 9h11v11H9zM5 15H4V4h11v1",
   lock: "M6 11h12v10H6zM8 11V7a4 4 0 0 1 8 0v4",

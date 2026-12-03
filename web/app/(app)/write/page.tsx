@@ -11,6 +11,7 @@ import { Spinner } from "@/components/Spinner";
 import { Icon } from "@/components/Icon";
 import { Select } from "@/components/Select";
 import { PageHead } from "@/components/Shell";
+import { ToastMessage, useToast } from "@/components/Toast";
 
 const SAMPLE = `issue 95 fix booking list shows the wrong date, pr 102 merged
 issue 96 feat send an email when the password is reset, pr 101 in review
@@ -78,7 +79,7 @@ export default function WritePage() {
   const [rendered, setRendered] = useState<Rendered | null>(null);
   const [tab, setTab] = useState<"preview" | "markdown">("preview");
   const [showRules, setShowRules] = useState(false);
-  const [toast, setToast] = useState("");
+  const [toast, setToast] = useToast();
   const [problems, setProblems] = useState<Partial<Record<Field, string>>>({});
   const [layout, setLayout] = useState<Layout | null>(null); // the team's format: which settings its reports use
   const [saving, setSaving] = useState(false);
@@ -130,12 +131,6 @@ export default function WritePage() {
     }, 400);
     return () => clearTimeout(timer);
   }, [text, written, rendered]);
-
-  useEffect(() => {
-    if (!toast) return;
-    const timer = setTimeout(() => setToast(""), 3000);
-    return () => clearTimeout(timer);
-  }, [toast]);
 
   if (!team) return <main className="content"><p className="soft">You aren&apos;t in a team yet. Ask your company&apos;s owner to add you.</p></main>;
 
@@ -236,7 +231,7 @@ export default function WritePage() {
       const result = await api<Checked>("/reports/check", { body: { team_id: forTeam, text, questions: written!.questions } });
       if (teamNow.current === forTeam) setChecked(result);
     } catch (e) {
-      if (teamNow.current === forTeam) setToast((e as Error).message);
+      if (teamNow.current === forTeam) setToast({ text: (e as Error).message, bad: true });
     } finally {
       setChecking(false);
     }
@@ -251,9 +246,9 @@ export default function WritePage() {
     try {
       const { replaced } = await api<{ replaced: boolean }>("/reports", { body: { team_id: team!.id, day: written!.day, notes: written!.notes, text } }); // with the answers, for the day it was written for
       const kept = replaced ? "This day's report in My reports is updated." : "It's saved in My reports.";
-      setToast(copied ? `Copied. Paste it into Slack. ${kept}` : `${kept} This browser didn't allow copying, so copy it from Edit.`);
+      setToast(copied ? { text: `Copied. Paste it into Slack. ${kept}` } : { text: `${kept} This browser didn't allow copying, so copy it from Edit.`, bad: true });
     } catch (e) {
-      setToast(`${copied ? "Copied" : "Not copied"}, but not saved: ${(e as Error).message}`);
+      setToast({ text: `${copied ? "Copied" : "Not copied"}, but not saved: ${(e as Error).message}`, bad: true });
     } finally {
       setSaving(false);
     }
@@ -461,7 +456,7 @@ export default function WritePage() {
           </aside>
         </form>
       </main>
-      {toast && <div className="toast" role="status"><Icon name="check" size={15} />{toast}</div>}
+      <ToastMessage toast={toast} onClose={() => setToast(null)} />
     </>
   );
 }
