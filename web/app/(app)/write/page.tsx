@@ -31,7 +31,7 @@ const REPO = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/?$/; // as REPO in api/m
 // What a person was doing in each team, so switching teams or pages, or reloading the page, loses nothing (lib/drafts.ts)
 type Draft = { notes: string; asked: Written | null; answers: Record<string, string>; written: Written | null; checked: Checked | null; text: string; rendered: Rendered | null };
 
-// The AI rules that look at the same thing as a question (as SAME_POINT in views/points.py)
+// The AI rules that look at the same thing as a question (as SAME_POINT in checker/points.py)
 const SAME_POINT: Record<string, string> = { status_or_result: "What is the status", concrete_tasks: "What exactly", terms_explained: "A reader who", real_blockers: "Do you have any blockers" };
 
 // The AI rules ran when the notes were checked, so writing with the answers doesn't run them again. A rule that failed

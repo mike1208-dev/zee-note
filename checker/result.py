@@ -5,8 +5,6 @@ FAIL = "FAIL"
 WARN = "WARN"  # a possible problem a person should look at
 SKIP = "SKIP"  # the check could not run (AI turned off, no API key, unknown check type)
 
-ICONS = {PASS: "✅", FAIL: "❌", WARN: "⚠️", SKIP: "⏭️"}
-
 
 @dataclass
 class CheckResult:

@@ -1,6 +1,6 @@
 """
 The ZeeNote API. The web app (web/) calls it to sign in, write a report from notes, save it, and change a team's template
-and rules. The writer and the checks are the same code as the Streamlit app (checker/).
+and rules. The writer and the checks are in checker/.
 
 Run it with:  uvicorn api.main:app --reload
 """
@@ -29,12 +29,12 @@ load_dotenv()  # GROQ_API_KEY and DATABASE_URL from .env, before the checker and
 
 from api import db  # noqa: E402
 from checker.markup import to_html, to_slack  # noqa: E402
+from checker.points import points_to_check, split_point  # noqa: E402
 from checker.report import count, run_checks  # noqa: E402
 from checker.result import PASS, SKIP  # noqa: E402
 from checker.styles import Style, slugify  # noqa: E402
 from checker.validation import validate_style  # noqa: E402
 from checker.writer import GREETING, UNUSED_RULES, Draft, Layout, Settings, Task, WriterError, extract, render, rules_for_layout, settings_questions, unknown_terms  # noqa: E402
-from views.points import points_to_check, split_point  # noqa: E402
 
 REPO = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+")
 SESSION_DAYS = 14  # a sign-in lasts this long

@@ -1,7 +1,7 @@
 import json
 import re
 
-from checker.markup import escape_markdown, to_html, to_slack
+from checker.markup import to_html, to_slack
 
 
 def test_lists_bold_emojis_and_links():
@@ -60,6 +60,3 @@ def test_uneven_lists_are_closed():
         html = to_html(markdown)
         assert all(html.count(f"<{tag}>") == html.count(f"</{tag}>") for tag in ("ul", "li", "p", "strong"))
 
-
-def test_escape_markdown():
-    assert escape_markdown("**a** :red[b] $1$") == r"\*\*a\*\* \:red\[b\] \$1\$"

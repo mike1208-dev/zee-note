@@ -1,4 +1,4 @@
-# ZeeChecker rules for daily reports
+# ZeeNote's built-in rules for daily reports
 name: Daily report
 description: What I did yesterday, what I'll do today, and what is blocking me.
 
