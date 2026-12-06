@@ -7,7 +7,8 @@ export type Team = { id: number; name: string; role: Role };
 export type Me = { email: string; name: string; owner: boolean; admin: boolean; teams: Team[]; company: string };
 // message: why it failed or wasn't checked; where: the text it's about
 export type RuleResult = { id: string; title: string; status: "PASS" | "FAIL" | "WARN" | "SKIP"; message?: string; where?: string };
-export type Ask = { ask: string; items: string[] };
+// hint: a rule the draft failed, shown with nothing to answer
+export type Ask = { ask: string; items: string[]; hint?: boolean };
 export type Checked = { html: string; slack: string; points: string[]; asks: Ask[]; rules: RuleResult[]; summary: string };
 export type Written = Checked & { notes: string; day: string; text: string; questions: string[] };
 export type ReportRow = { id: number; day: string; team_id: number; team: string; text: string; created_at: string };

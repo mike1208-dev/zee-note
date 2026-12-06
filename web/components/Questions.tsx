@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import type { Ask } from "@/lib/api";
 import { Icon } from "@/components/Icon";
 import { Select } from "@/components/Select";
@@ -12,17 +13,45 @@ const CHOICES: Record<string, string[]> = {
   "What is the status of the PR (for example Merged or In review)?": ["Merged", "In review", "Draft", "Open", "Closed"],
 };
 
-// The answers written as notes, "item: answer". An empty box is skipped
+// Its answers go to the API on their own (titles), and code gives each to its task
+const TITLE = "What is the title of:";
+
+// Why an answer can't be a title, or "" when it can (as title_problem in checker/writer.py)
+export function titleProblem(title: string): string {
+  const text = title.trim();
+  if (!/[\p{L}]/u.test(text)) return "Write the title in words, not only a number.";
+  if (text.endsWith("?") || /^(?:what|how|why|which|who|where|when)\b/i.test(text)) return "Write the title itself, not a question.";
+  return "";
+}
+
+const problemOf = (ask: Ask, answer: string | undefined) => (ask.ask === TITLE && answer?.trim() ? titleProblem(answer) : "");
+
+// The answers written as notes, "item: answer". An empty box is skipped, and so are the titles and the rules' hints
 export function answersAsNotes(asks: Ask[], answers: Record<string, string>): string[] {
   return asks.flatMap((ask, i) =>
-    rowsOf(ask).flatMap((item, j) => {
-      const answer = answers[`${i}-${j}`]?.trim();
-      return answer ? [item ? `${item}: ${answer}` : answer] : [];
-    }),
+    ask.hint || ask.ask === TITLE
+      ? []
+      : rowsOf(ask).flatMap((item, j) => {
+          const answer = answers[`${i}-${j}`]?.trim();
+          return answer ? [item ? `${item}: ${answer}` : answer] : [];
+        }),
   );
 }
 
-// Each item of a question has its own box. "open" is what the written report still asks, or null before it's written
+// The answers to "What is the title of", by their item ("issue-96"). One that can't be a title is left out
+export function titlesOf(asks: Ask[], answers: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(
+    asks.flatMap((ask, i) =>
+      ask.ask !== TITLE ? [] : ask.items.flatMap((item, j) => {
+        const answer = answers[`${i}-${j}`]?.trim();
+        return answer && !titleProblem(answer) ? [[item, answer]] : [];
+      }),
+    ),
+  );
+}
+
+// Each item of a question has its own box. A failed rule is a hint, with nothing to answer: it shows what the report
+// still lacks. "open" is what the written report still asks, or null before it's written
 export function Questions({ asks, answers, onAnswer, open, disabled, writing, onWrite }: {
   asks: Ask[];
   answers: Record<string, string>;
@@ -32,9 +61,24 @@ export function Questions({ asks, answers, onAnswer, open, disabled, writing, on
   writing: boolean;
   onWrite: () => void;
 }) {
+  const [shown, setShown] = useState(false); // a title's problem shows under its box once Write report was clicked
+  const answered = (ask: Ask, i: number, j: number) => Boolean(answers[`${i}-${j}`]?.trim()) && !problemOf(ask, answers[`${i}-${j}`]);
   const solved = (ask: Ask, item: string) => open !== null && !open.some((other) => other.ask === ask.ask && (!item || other.items.includes(item)));
-  const done = open !== null && open.length === 0;
-  const count = asks.reduce((sum, ask) => sum + rowsOf(ask).length, 0);
+  const questions = asks.filter((ask) => !ask.hint);
+  const hints = asks.filter((ask) => ask.hint);
+  const done = open !== null && open.every((ask) => ask.hint);
+  const count = questions.reduce((sum, ask) => sum + rowsOf(ask).length, 0);
+
+  // A title that can't be one stops the writing, with the cursor in its box
+  function write() {
+    const wrong = asks.flatMap((ask, i) => rowsOf(ask).map((_, j) => (problemOf(ask, answers[`${i}-${j}`]) ? `${i}-${j}` : ""))).find(Boolean);
+    if (wrong) {
+      setShown(true);
+      document.getElementById(`answer-${wrong}`)?.focus();
+      return;
+    }
+    onWrite();
+  }
 
   return (
     <section id="questions" className={`card flush questions ${done ? "done" : ""}`} aria-live="polite">
@@ -51,28 +95,46 @@ export function Questions({ asks, answers, onAnswer, open, disabled, writing, on
       {/* the part of the notes first, then the question about it; not a label, so a click on the words opens nothing.
           Many questions scroll inside the card, so Write report stays in reach */}
       <div className="question-list" tabIndex={-1}>
-      {asks.map((ask, i) =>
-        rowsOf(ask).map((item, j) => (
-          <div key={`${i}-${j}`} className="question">
-            {item && <span className="from">{item}</span>}
-            <span id={`ask-${i}-${j}`} className="ask">
-              {ask.ask}
-              {solved(ask, item) && <span className="solved" aria-label="Answered"><Icon name="check" size={14} /></span>}
-            </span>
-            {CHOICES[ask.ask] ? (
-              <Select labelledBy={`ask-${i}-${j}`} value={answers[`${i}-${j}`] ?? ""} onChange={(value) => onAnswer(`${i}-${j}`, value)} disabled={disabled}
-                options={[{ value: "", label: "Skip" }, ...CHOICES[ask.ask].map((choice) => ({ value: choice, label: choice }))]} />
-            ) : (
-              <input aria-labelledby={`ask-${i}-${j}`} value={answers[`${i}-${j}`] ?? ""} onChange={(event) => onAnswer(`${i}-${j}`, event.target.value)} disabled={disabled}
-                onKeyDown={(event) => event.key === "Enter" && event.preventDefault()} /* Enter would check the notes again */ />
-            )}
+        {asks.map((ask, i) =>
+          ask.hint ? null : rowsOf(ask).map((item, j) => {
+            const key = `${i}-${j}`;
+            const problem = problemOf(ask, answers[key]);
+            return (
+              <div key={key} className="question">
+                {item && <span className="from">{item}</span>}
+                <span id={`ask-${key}`} className="ask">
+                  {ask.ask}
+                  {(answered(ask, i, j) || solved(ask, item)) && <span className="solved" aria-label="Answered"><Icon name="check" size={14} /></span>}
+                </span>
+                {CHOICES[ask.ask] ? (
+                  <Select labelledBy={`ask-${key}`} value={answers[key] ?? ""} onChange={(value) => onAnswer(key, value)} disabled={disabled}
+                    options={[{ value: "", label: "Skip" }, ...CHOICES[ask.ask].map((choice) => ({ value: choice, label: choice }))]} />
+                ) : (
+                  <input id={`answer-${key}`} aria-labelledby={`ask-${key}`} value={answers[key] ?? ""} disabled={disabled}
+                    aria-invalid={Boolean(problem && shown)} aria-describedby={problem && shown ? `problem-${key}` : undefined}
+                    onChange={(event) => onAnswer(key, event.target.value)}
+                    onKeyDown={(event) => event.key === "Enter" && event.preventDefault()} /* Enter would check the notes again */ />
+                )}
+                {problem && shown && <span id={`problem-${key}`} className="field-problem">{problem}</span>}
+              </div>
+            );
+          }),
+        )}
+        {hints.length > 0 && (
+          <div className="question hints">
+            <span className="ask">The rules the draft doesn&apos;t pass yet</span>
+            <p className="soft small">Nothing to answer here: the report shows them too, and Edit lets you fix them after it&apos;s written.</p>
+            <ul className="hint-list">
+              {hints.map((ask) => (
+                <li key={ask.ask}><Icon name="alert" size={13} /> {ask.ask}</li>
+              ))}
+            </ul>
           </div>
-        )),
-      )}
+        )}
       </div>
       <div className="card-foot">
         <span className="faint small">Your answers are added to your notes.</span>
-        <button type="button" className="btn main" onClick={onWrite} disabled={disabled}>
+        <button type="button" className="btn main" onClick={write} disabled={disabled}>
           {writing ? "Writing…" : <>Write report <Icon name="arrow" size={14} /></>}
         </button>
       </div>

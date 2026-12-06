@@ -6,7 +6,7 @@ import { api, type Checked, type Layout, type MySettings, type RuleResult, type 
 import { copyReport } from "@/lib/copy";
 import { draftKey, loadDraft, removeDraft, saveDraft, today } from "@/lib/drafts";
 import { useSession } from "@/lib/session";
-import { Questions, answersAsNotes } from "@/components/Questions";
+import { Questions, answersAsNotes, titlesOf } from "@/components/Questions";
 import { RuleList } from "@/components/RuleList";
 import { Waiting, WaitingLine } from "@/components/Waiting";
 import { Icon } from "@/components/Icon";
@@ -188,10 +188,11 @@ export default function WritePage() {
     setFailed(step);
   }
 
-  async function writeReport(answered: string[], check_ai: boolean) {
+  // titles: the answers to "What is the title of", which the API gives to their tasks itself
+  async function writeReport(answered: string[], titles: Record<string, string>, check_ai: boolean) {
     const number = (value: string) => (value === "" ? null : Number(value));
     return api<Written>("/reports/write", {
-      body: { team_id: team!.id, notes, answers: answered, day, first_section: firstSection, done_hours: number(hours[0]), plan_hours: number(hours[1]), ...mine, check_ai },
+      body: { team_id: team!.id, notes, answers: answered, titles, day, first_section: firstSection, done_hours: number(hours[0]), plan_hours: number(hours[1]), ...mine, check_ai },
       timeout: AI_TIMEOUT,
     });
   }
@@ -207,11 +208,13 @@ export default function WritePage() {
     setChecked(null);
     const forTeam = team!.id;
     try {
-      const result = await writeReport([], true);
+      const result = await writeReport([], {}, true);
       if (teamNow.current !== forTeam) return;
       if (JSON.stringify(result.asks) !== JSON.stringify(asked?.asks)) setAnswers({}); // the same questions keep their answers
-      setAsked(result.points.length ? result : null);
-      if (!result.points.length) show(result);
+      // only the rules' hints, with nothing to answer: the report is ready, and its rule list says what they are
+      const toAnswer = result.asks.some((ask) => !ask.hint);
+      setAsked(toAnswer ? result : null);
+      if (!toAnswer) show(result);
       else
         setTimeout(() => {
           const card = document.getElementById("questions");
@@ -234,7 +237,7 @@ export default function WritePage() {
     setChecked(null);
     const forTeam = team!.id;
     try {
-      const result = await writeReport(answersAsNotes(asked!.asks, answers), false);
+      const result = await writeReport(answersAsNotes(asked!.asks, answers), titlesOf(asked!.asks, answers), false);
       if (teamNow.current === forTeam) show(withEarlierRules(result, asked!));
     } catch (e) {
       if (teamNow.current === forTeam) fail("writing", e as Error);

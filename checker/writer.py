@@ -260,9 +260,25 @@ def _ask(client, model: str, prompt: str):
         return None
 
 
-def extract(notes: str, model: str | None = None, client=None, day: date | None = None, first_section: str = "Yesterday") -> Draft:
+def title_problem(title: str) -> str:
+    """
+    Why an answer can't be a task's title, or "" when it can: such as "123", or a question like "what is the title of this pr".
+    """
+    title = title.strip()
+    if not re.search(r"[^\W\d_]", title):
+        return "Write the title in words, not only a number."
+    if title.endswith("?") or re.match(r"(?i)(?:what|how|why|which|who|where|when)\b", title):
+        return "Write the title itself, not a question."
+    return ""
+
+
+def extract(
+    notes: str, model: str | None = None, client=None, day: date | None = None, first_section: str = "Yesterday", titles: dict[str, str] | None = None
+) -> Draft:
     """
     Sorts the notes into fields with the AI, then checks every field against the notes. model: llm_checks.app_model() by default.
+    titles: the answers to "What is the title of", by its item ("issue-96", "PR #102"). Code gives each to its own task, not
+    the AI, which could put one on another task or mix it into a sentence.
     """
     model = model or llm_checks.app_model()
     if not notes.strip():
@@ -300,6 +316,14 @@ def extract(notes: str, model: str | None = None, client=None, day: date | None 
         **{name: _text(data.get(name)) for name in ("reviewer", "report_date")},
         notes=notes,
     )
+    titles = {key: value.strip() for key, value in (titles or {}).items() if not title_problem(value)}
+    if titles:
+        for item in [*draft.done, *draft.plans]:
+            key = f"issue-{item.issue}" if item.issue else item.refs[0] if item.refs else ""
+            if not item.task and key in titles:
+                item.task = titles[key]
+        # in the notes too, so the checks find the title there, and the saved notes keep it
+        notes = draft.notes = notes.rstrip() + "".join(f"\n{key}: {value}" for key, value in titles.items())
     return check_facts(draft, notes, day or date.today(), first_section)
 
 
