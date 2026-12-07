@@ -207,6 +207,10 @@ label.check input { width: auto; min-height: 0; accent-color: var(--main); }
 .date-tile b { display: block; font-size: 17px; font-weight: 600; padding: 3px 0 4px; }
 .snippet { color: var(--soft); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .month { font-size: 12px; font-weight: 500; color: var(--faint); padding: 6px 2px 0; }
+/* Team reports: the last days with reports, the chosen one marked; they wrap on a phone */
+.day-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.day-chips .btn { gap: 6px; }
+.day-chips .btn[aria-pressed="true"] { background: var(--main-soft); border-color: var(--main); color: var(--main); }
 .details-list { display: grid; grid-template-columns: auto 1fr; gap: 8px 14px; font-size: 13px; margin: 0; }
 .details-list dt { color: var(--soft); }
 .details-list dd { margin: 0; }

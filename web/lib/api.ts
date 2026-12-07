@@ -11,7 +11,15 @@ export type Ask = { ask: string; items: string[] };
 export type Checked = { html: string; slack: string; points: string[]; asks: Ask[]; rules: RuleResult[]; summary: string };
 export type Written = Checked & { notes: string; day: string; text: string; questions: string[] };
 export type ReportRow = { id: number; day: string; team_id: number; team: string; text: string; created_at: string };
-export type Report = ReportRow & { notes: string; html: string; slack: string };
+// author: who wrote it; mine: false for a report of a team you manage, which is read-only and without its notes
+export type Report = ReportRow & { notes: string; html: string; slack: string; author: string; mine: boolean };
+// A team's reports for one day, for its managers and the owner: who wrote one, who hasn't, and the last days with reports
+export type TeamDay = {
+  day: string;
+  reports: { id: number; email: string; name: string; text: string; created_at: string }[];
+  missing: { email: string; name: string; role: "Manager" | "Member" }[];
+  days: { day: string; reports: number }[];
+};
 export type Rule = { id: string; check: string; title: string; enabled: boolean; question?: string; known_terms?: string[]; [option: string]: unknown };
 // the team's format of the report: its section names and a few details (Layout in checker/writer.py)
 export type Layout = { done: string; weekend: string; today: string; blockers: string; notes: string; icons: boolean; hours: boolean; links: boolean; greeting: boolean };

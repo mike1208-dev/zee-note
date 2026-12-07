@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import { pagesOf, roleName, useSession } from "@/lib/session";
+import { MANAGES, pagesOf, roleName, useSession } from "@/lib/session";
 import { Icon } from "@/components/Icon";
 import { Select } from "@/components/Select";
 import { ThemeSwitch } from "@/components/ThemeSwitch";
@@ -32,7 +32,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const pages = pagesOf(me);
   const groups = [...new Set(pages.map((page) => page.group))];
   // the owner chooses a team only where the page is about one team; the others in several teams on every page
-  const picker = teams.length > 1 && (!me.owner || path.startsWith("/templates"));
+  const picker = teams.length > 1 && (!me.owner || MANAGES.some((page) => path.startsWith(page)));
 
   return (
     <div className="shell">

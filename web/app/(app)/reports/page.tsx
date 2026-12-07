@@ -3,21 +3,13 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { api, type ReportRow } from "@/lib/api";
+import { tasksOf } from "@/lib/reports";
 import { useSession } from "@/lib/session";
 import { Icon } from "@/components/Icon";
 import { PageHead } from "@/components/Shell";
 import { Spinner } from "@/components/Spinner";
 
 const dateOf = (day: string) => new Date(`${day}T00:00`);
-
-// The first tasks of the report, as one line: "Booking list shows the wrong date · Send an email…"
-function tasksOf(text: string): string {
-  const plain = (line: string) => line.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`#>]/g, "").replace(/^\s*[-•]\s*/, "").trim();
-  const lines = text.split("\n");
-  const nested = lines.filter((line) => /^\s{2,}[-•]/.test(line));
-  const tasks = (nested.length ? nested : lines.filter((line) => /^[-•]\s/.test(line))).map(plain).filter(Boolean); // without icons, tasks aren't indented
-  return (tasks.length ? tasks : [plain(text.replace(/\s+/g, " "))]).slice(0, 3).join(" · ");
-}
 
 export default function ReportsPage() {
   const { team, teams } = useSession();

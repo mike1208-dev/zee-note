@@ -117,8 +117,8 @@ except the ZeeNote admin, who signs in only with `ZEENOTE_ADMIN_PASSWORD`.
 
 | Account | Role | Can do |
 | --- | --- | --- |
-| `dan@zeenote.ai` | Company owner | Every team's template and rules; the company's name, teams and people |
-| `illia@zeenote.ai` | Team manager of three teams | Write reports; their teams' template and rules |
+| `dan@zeenote.ai` | Company owner | Every team's reports by day, template and rules; the company's name, teams and people |
+| `illia@zeenote.ai` | Team manager of three teams | Write reports; their teams' reports by day (who wrote one, who hasn't), template and rules |
 | `mike@zeenote.ai` | Team member of two teams | Write reports, see their own reports |
 | `admin@zeenote.ai` | ZeeNote admin | Every company's numbers, never its reports; adding a company |
 

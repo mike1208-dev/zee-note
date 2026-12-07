@@ -25,14 +25,19 @@ export function pagesOf(me: Me): Page[] {
   const group = me.owner ? "Company" : "My work";
   return [
     ...(writes ? [{ href: "/write", icon: "write" as const, label: "Write report", group }, { href: "/reports", icon: "reports" as const, label: "My reports", group }] : []),
+    // the team's reports by day, for the people they're written for
+    ...(edits ? [{ href: "/team-reports", icon: "file" as const, label: "Team reports", group }] : []),
     ...(edits ? [{ href: "/templates", icon: "templates" as const, label: "Template and rules", group }] : []),
     ...(me.owner ? [{ href: "/settings", icon: "settings" as const, label: "Settings", group }] : []),
   ];
 }
 
-// The teams to choose from on a page: the ones you write for, or the ones whose template you can change
+// The pages about the teams someone manages, not the ones they write for
+export const MANAGES = ["/templates", "/team-reports"];
+
+// The teams to choose from on a page: the ones you write for, or the ones you manage
 export function teamsFor(me: Me, path: string): Team[] {
-  return path.startsWith("/templates") ? me.teams.filter((team) => team.role !== "Member") : me.teams;
+  return MANAGES.some((page) => path.startsWith(page)) ? me.teams.filter((team) => team.role !== "Member") : me.teams;
 }
 
 type Session = { me: Me; team: Team | undefined; teams: Team[]; chooseTeam: (id: number) => void; signOut: () => void; changeMe: (change: Partial<Me>) => void };
