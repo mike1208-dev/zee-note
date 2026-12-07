@@ -46,7 +46,8 @@ function TeamReports() {
 
   const choose = (next: string) => next && router.replace(next === today ? "/team-reports" : `/team-reports?day=${next}`);
   // the chosen day is always among the days to pick, even without reports
-  const days = data ? [...new Set([today, day, ...data.days.map((item) => item.day)])].sort().reverse().slice(0, 10) : [];
+  const recent = data ? [...new Set([today, ...data.days.map((item) => item.day)])].sort().reverse().slice(0, 9) : [];
+  const days = data ? [...new Set([...recent, day])].sort().reverse() : [];
   const count = (item: string) => data?.days.find((found) => found.day === item)?.reports ?? 0;
 
   if (!team) {
