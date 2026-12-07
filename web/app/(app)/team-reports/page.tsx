@@ -21,6 +21,7 @@ export default function TeamReportsPage() {
 }
 
 const longDay = (day: string) => new Date(`${day}T00:00`).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" });
+const DAY_BUTTONS = 10; // with the chosen day; the API sends the 14 newest days with reports (REPORT_DAYS in api/main.py)
 const shortDay = (day: string) => new Date(`${day}T00:00`).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
 
 function TeamReports() {
@@ -46,7 +47,7 @@ function TeamReports() {
 
   const choose = (next: string) => next && router.replace(next === today ? "/team-reports" : `/team-reports?day=${next}`);
   // the chosen day is always among the days to pick, even without reports
-  const recent = data ? [...new Set([today, ...data.days.map((item) => item.day)])].sort().reverse().slice(0, 9) : [];
+  const recent = data ? [...new Set([today, ...data.days.map((item) => item.day)])].sort().reverse().slice(0, DAY_BUTTONS - 1) : [];
   const days = data ? [...new Set([...recent, day])].sort().reverse() : [];
   const count = (item: string) => data?.days.find((found) => found.day === item)?.reports ?? 0;
 

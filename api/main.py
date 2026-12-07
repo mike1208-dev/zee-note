@@ -38,6 +38,7 @@ from checker.writer import GREETING, UNUSED_RULES, Draft, Layout, Settings, Task
 
 REPO = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+")
 SESSION_DAYS = 14  # a sign-in lasts this long
+REPORT_DAYS = 14  # the newest days with reports that Team reports offers as buttons
 MOST_TRIES, LOCK_SECONDS = 10, 15 * 60  # wrong passwords for one email before it waits
 # The proxies in front of the API that add the address they got the request from to X-Forwarded-For: 1 on Render, 2 with
 # the web app on Cloudflare in front of it. 0 (on this computer) trusts no header, as anyone can send one
@@ -682,7 +683,7 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
             " and email not in (select email from reports where team_id = %s and day = %s) order by name, email",
             (team_id, team_id, day),
         )
-        days = conn.execute("select day, count(*) as reports from reports where team_id = %s group by day order by day desc limit 14", (team_id,))
+        days = conn.execute("select day, count(*) as reports from reports where team_id = %s group by day order by day desc limit %s", (team_id, REPORT_DAYS))
         return {
             "day": day.isoformat(),
             "reports": [dict(row) for row in reports],
