@@ -50,6 +50,11 @@ says otherwise).
   someone new, a day for a forgotten one. ZeeNote sends no email, so the owner (or the admin, for an owner) sends the
   link, privately. Never share the admin's password. A sign-in lasts two weeks, and ten wrong passwords for one email
   from one place make it wait 15 minutes, kept in the database, so a deploy doesn't reset it.
+- **Whoever makes a link could use it.** Without email, the person who makes a link sees it: the admin could set an
+  owner's password with it, and so read that company's reports, and an owner could do the same with their people.
+  This is accepted until ZeeNote sends links by email. Until then, only trusted people should be admins, and a person
+  who finds they can't sign in with their own password should ask for a new link at once: using it ends every other
+  sign-in. Each password check takes 64 MiB, so no more than two run at once; many sign-ins together wait their turn.
 - **After moving from the shared password:** delete `ZEENOTE_PASSWORD` from Render's Environment. It opens nothing now.
 - The sign-in limit finds each visitor's own address behind Render's proxy: `ZEENOTE_PROXIES` is the number of proxies
   in front of the API (1 on Render, empty on this computer). Too high a number lets visitors write their own address.

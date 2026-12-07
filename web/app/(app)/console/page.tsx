@@ -82,11 +82,16 @@ export default function ConsolePage() {
     </label>
   );
 
+  const [making, setMaking] = useState<number | null>(null); // the company whose owner's link is being made
+
   async function ownerLink(company: Company) {
+    setMaking(company.id);
     try {
       setLink(await makeLink(company.owner_email!, company.owner));
     } catch (e) {
       setToast({ text: (e as Error).message, bad: true });
+    } finally {
+      setMaking(null);
     }
   }
 
@@ -127,7 +132,8 @@ export default function ConsolePage() {
             </div>
           </form>
         )}
-        {link && <LinkBox link={link} onClose={() => setLink(null)} />}
+        {/* a new key for each link, so "Copied" never carries over to another owner's one */}
+        {link && <LinkBox key={link.url} link={link} onClose={() => setLink(null)} />}
         {companies && (
           <>
             <div className="cols4">
@@ -159,7 +165,7 @@ export default function ConsolePage() {
                       <td>{company.reports_today}</td>
                       <td>
                         {company.owner_email && (
-                          <button className="btn ghost sm" onClick={() => ownerLink(company)}
+                          <button className="btn ghost sm" onClick={() => ownerLink(company)} disabled={making !== null}
                             title={company.owner_ready ? "A link for the owner to set a new password, for a forgotten one" : "A link for the owner to set their password"}>
                             <Icon name="lock" size={13} /> {company.owner_ready ? "Reset link" : "Sign-in link"}
                           </button>

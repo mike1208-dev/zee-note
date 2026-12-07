@@ -9,6 +9,7 @@ import functools
 import getpass
 import hashlib
 import sys
+import threading
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
@@ -16,6 +17,9 @@ from argon2.exceptions import InvalidHashError, VerificationError
 SHORTEST, LONGEST = 10, 200
 COMMON = ("password", "zeenote", "changeme", "qwerty", "123456")
 HASHER = PasswordHasher()
+# Each check takes 64 MiB, and anyone can ask for one, made-up emails too. Render's instance has 512 MB, so no more than
+# two run at once: the others wait their turn, which only makes sign-in slower when many come at once
+AT_ONCE = threading.BoundedSemaphore(2)
 # Checked when the email has no password, so a wrong email takes as long as a wrong password and shows nothing
 NO_ONE = HASHER.hash("no one has this password")
 
@@ -34,12 +38,14 @@ def problem(password: str) -> str:
 
 
 def hashed(password: str) -> str:
-    return HASHER.hash(password)
+    with AT_ONCE:
+        return HASHER.hash(password)
 
 
 def matches(password_hash: str | None, password: str) -> bool:
     try:
-        return HASHER.verify(password_hash or NO_ONE, password) and password_hash is not None
+        with AT_ONCE:
+            return HASHER.verify(password_hash or NO_ONE, password) and password_hash is not None
     except (VerificationError, InvalidHashError):
         return False
 

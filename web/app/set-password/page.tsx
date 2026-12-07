@@ -1,14 +1,15 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import { api, ApiError, setToken } from "@/lib/api";
 import { Icon } from "@/components/Icon";
 import { Spinner } from "@/components/Spinner";
 
-// /set-password?token=…: the one-time link the owner sends to someone new, or after a forgotten password. The API
-// keeps only a hash of the token, and the link works once
+// /set-password#token=…: the one-time link the owner sends to someone new, or after a forgotten password. The API
+// keeps only a hash of the token, and the link works once. After the #, the token stays in the browser: it isn't sent
+// to Cloudflare with the page, nor kept in its logs
 export default function SetPasswordPage() {
   return (
     <Suspense>
@@ -21,7 +22,7 @@ type Whose = { email: string; name: string; new: boolean };
 const SHORTEST = 10; // as in api/passwords.py, which checks it again
 
 function SetPassword() {
-  const token = useSearchParams().get("token") ?? "";
+  const [token, setTokenFromLink] = useState<string | null>(null); // null until the page has read its own address
   const router = useRouter();
   const [whose, setWhose] = useState<Whose | null>(null);
   const [linkError, setLinkError] = useState("");
@@ -33,6 +34,11 @@ function SetPassword() {
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
+    setTokenFromLink(new URLSearchParams(window.location.hash.slice(1)).get("token") ?? "");
+  }, []);
+
+  useEffect(() => {
+    if (token === null) return;
     let stale = false;
     (token ? api<Whose>("/links/check", { body: { token } }) : Promise.reject(new Error("This link isn't complete. Copy the whole link and open it again.")))
       .then((data) => !stale && setWhose(data))

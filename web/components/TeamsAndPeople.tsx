@@ -184,7 +184,7 @@ export function TeamsAndPeople({ onDone }: { onDone: (message: string) => void }
                     </li>
                     {link?.email === who.email && (
                       <li className="link-row">
-                        <LinkBox link={link} onClose={() => setLink(null)} />
+                        <LinkBox key={link.url} link={link} onClose={() => setLink(null)} />
                       </li>
                     )}
                   </Fragment>

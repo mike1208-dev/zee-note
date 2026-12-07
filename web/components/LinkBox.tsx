@@ -10,7 +10,7 @@ export type MadeLink = { email: string; name: string; url: string; expires: stri
 export async function makeLink(email: string, name: string): Promise<MadeLink> {
   const made = await api<{ token: string; expires_at: string; new: boolean }>("/links", { body: { email } });
   const expires = new Date(`${made.expires_at.replace(" ", "T")}Z`).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-  return { email, name, url: `${window.location.origin}/set-password?token=${made.token}`, expires, new: made.new };
+  return { email, name, url: `${window.location.origin}/set-password#token=${made.token}`, expires, new: made.new };
 }
 
 export function LinkBox({ link, onClose }: { link: MadeLink; onClose: () => void }) {
