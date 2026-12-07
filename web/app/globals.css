@@ -56,6 +56,9 @@ label.check input { width: auto; min-height: 0; accent-color: var(--main); }
 .question.hints .hint-list { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 6px; font-size: 13px; color: var(--soft); }
 .question.hints .hint-list li { display: flex; gap: 8px; align-items: flex-start; }
 .question.hints .hint-list svg { flex: none; margin-top: 2px; color: var(--warn); }
+/* numbers are typed: no browser arrows, which don't follow the light and dark colours */
+input[type="number"] { appearance: textfield; -moz-appearance: textfield; }
+input[type="number"]::-webkit-inner-spin-button, input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 
 /* Helpers */
 .soft { color: var(--soft); }
