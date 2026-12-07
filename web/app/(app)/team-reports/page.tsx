@@ -28,7 +28,8 @@ function TeamReports() {
   const router = useRouter();
   const asked = useSearchParams().get("day") ?? "";
   const today = dayOf(new Date());
-  const day = /^\d{4}-\d{2}-\d{2}$/.test(asked) ? asked : today;
+  // a day that exists and isn't ahead, or today: 2026-02-30 would be read as March 2, so it must come back the same
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(asked) && dayOf(new Date(`${asked}T00:00`)) === asked && asked <= today ? asked : today;
   const [data, setData] = useState<TeamDay | null>(null);
   const [error, setError] = useState("");
 

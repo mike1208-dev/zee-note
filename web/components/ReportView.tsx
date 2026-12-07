@@ -43,7 +43,7 @@ export function ReportView({ team }: { team?: boolean }) {
     setDeleting(true);
     try {
       await api(`/reports/${id}`, { method: "DELETE" });
-      router.replace("/reports");
+      router.replace(back.href); // back where the person came from: My reports, or the same day of Team reports
     } catch (e) {
       setError((e as Error).message);
       setDeleting(false);
