@@ -649,3 +649,7 @@ def test_failed_rules_are_hints_and_titles_reach_the_writer(client, monkeypatch)
     checked = client.post("/api/reports/check", headers=mike, json={"team_id": cova, "text": "- **Today**", "questions": ["Something else"], "check_ai": False}).json()
     assert {ask["ask"]: ask["hint"] for ask in checked["asks"]}["Something else"] is False
     assert any(ask["hint"] and ask["ask"].startswith("Has Yesterday") for ask in checked["asks"])  # a failed rule, nothing to answer
+    # rules that couldn't be checked didn't fail: marked apart, so the page doesn't list them as failed
+    monkeypatch.setattr(main, "points_to_check", lambda questions, results, edited: ["2 rules not checked. Turn on AI checks.", "Has Yesterday: add it"])
+    asks = client.post("/api/reports/check", headers=mike, json={"team_id": cova, "text": "- **Today**", "check_ai": False}).json()["asks"]
+    assert [(ask["hint"], ask["skipped"]) for ask in asks] == [(True, True), (True, False)]

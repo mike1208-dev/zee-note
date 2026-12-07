@@ -753,6 +753,13 @@ def test_a_title_for_a_pr_reaches_it_when_the_ai_calls_it_an_issue():
     assert "Title of issue-7: Not a task here" in draft.notes  # matching no task, it's still kept, never dropped
 
 
+@pytest.mark.parametrize("titles", [{"issue-96": "gsk_" + "x" * 24}, {"password: hunter2-secret": "Fix login"}])
+def test_a_title_with_a_key_or_password_is_refused(titles):
+    # the answers go into the report and the saved notes, so they're checked as the notes are, the items too
+    with pytest.raises(WriterError, match="may contain a key or password"):
+        extract("yesterday worked on issue 96. no blockers", client=FakeClient(ANSWER), day=date(2026, 11, 25), titles=titles)
+
+
 def test_a_title_answer_wins_over_one_the_ai_made_up_this_time():
     # asked "What is the title of: issue-96", but on Write report the AI gives issue 96 a title of its own
     answer = {**ANSWER, "done": [{"task": "Issue 96 work", "issue": "96", "status": "", "refs": []}], "plans": []}
@@ -781,6 +788,7 @@ def test_a_title_isnt_a_status_from_the_notes():
         ("What is new banner", ""),
         ("Who is online widget", ""),
         ("How do I reset my password", "not a question"),
+        ("これは何ですか？", "not a question"),  # a Japanese question, with the full-width mark
     ],
 )
 def test_an_answer_that_cant_be_a_title(title, problem):

@@ -38,6 +38,8 @@ from checker.writer import GREETING, UNUSED_RULES, Draft, Layout, Settings, Task
 
 REPO = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+")
 SESSION_DAYS = 14  # a sign-in lasts this long
+# "3 rules not checked. …" from points_to_check (checker/points.py): rules that didn't fail, only couldn't be checked
+NOT_CHECKED = re.compile(r"\d+ rules? not checked\.")
 MOST_TRIES, LOCK_SECONDS = 10, 15 * 60  # wrong passwords for one email before it waits
 # The proxies in front of the API that add the address they got the request from to X-Forwarded-For: 1 on Render, 2 with
 # the web app on Cloudflare in front of it. 0 (on this computer) trusts no header, as anyone can send one
@@ -396,8 +398,9 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
         return {
             **markup(text),
             "points": points,
-            # each item of a question, to answer on its own. A failed rule is a hint: there's nothing to answer
-            "asks": [{**split_point(point), "hint": point not in questions} for point in points],
+            # each item of a question, to answer on its own. A failed rule is a hint: there's nothing to answer. So are
+            # the rules that couldn't be checked, which didn't fail: skipped, so the page says them apart
+            "asks": [{**split_point(point), "hint": point not in questions, "skipped": point not in questions and bool(NOT_CHECKED.match(point))} for point in points],
             # with the reason and the text it's about, so the page can say what to fix
             "rules": [
                 {"id": result.rule_id, "title": result.title, "status": result.status, "message": result.message, "where": result.where}

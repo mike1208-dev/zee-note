@@ -20,7 +20,7 @@ const TITLE = "What is the title of:";
 export function titleProblem(title: string): string {
   const text = title.trim();
   if (!/[\p{L}]/u.test(text)) return "Write the title in words, not only a number.";
-  if (text.endsWith("?") || /^(?:what|how|why|which|who|where|when)\s+(?:is|are|was|were|do|does|did|can|should)\s+(?:the|this|that|it|its|i|you|we)\b/i.test(text)) return "Write the title itself, not a question.";
+  if (/[?？]$/.test(text) || /^(?:what|how|why|which|who|where|when)\s+(?:is|are|was|were|do|does|did|can|should)\s+(?:the|this|that|it|its|i|you|we)\b/i.test(text)) return "Write the title itself, not a question.";
   return "";
 }
 
@@ -65,7 +65,8 @@ export function Questions({ asks, answers, onAnswer, open, disabled, writing, on
   const answered = (ask: Ask, i: number, j: number) => Boolean(answers[`${i}-${j}`]?.trim()) && !problemOf(ask, answers[`${i}-${j}`]);
   const solved = (ask: Ask, item: string) => open !== null && !open.some((other) => other.ask === ask.ask && (!item || other.items.includes(item)));
   const questions = asks.filter((ask) => !ask.hint);
-  const hints = asks.filter((ask) => ask.hint);
+  const hints = asks.filter((ask) => ask.hint && !ask.skipped);
+  const skipped = asks.filter((ask) => ask.skipped);
   const done = open !== null && open.every((ask) => ask.hint);
   const count = questions.reduce((sum, ask) => sum + rowsOf(ask).length, 0);
 
@@ -127,6 +128,17 @@ export function Questions({ asks, answers, onAnswer, open, disabled, writing, on
             <ul className="hint-list">
               {hints.map((ask) => (
                 <li key={ask.ask}><Icon name="alert" size={13} /> {ask.ask}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {/* rules that couldn't be checked, such as the AI's ones with it off: they didn't fail */}
+        {skipped.length > 0 && (
+          <div className="question hints">
+            <span className="ask">Not checked</span>
+            <ul className="hint-list">
+              {skipped.map((ask) => (
+                <li key={ask.ask}><Icon name="eye" size={13} /> {ask.ask}</li>
               ))}
             </ul>
           </div>

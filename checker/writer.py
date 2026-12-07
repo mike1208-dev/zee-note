@@ -268,7 +268,7 @@ def title_problem(title: str) -> str:
     if not re.search(r"[^\W\d_]", title):
         return "Write the title in words, not only a number."
     # "What is the title", but not a title such as "How-to guide for onboarding", "Where clause fix" or "What is new banner"
-    if title.endswith("?") or re.match(r"(?i)(?:what|how|why|which|who|where|when)\s+(?:is|are|was|were|do|does|did|can|should)\s+(?:the|this|that|it|its|i|you|we)\b", title):
+    if title.endswith(("?", "？")) or re.match(r"(?i)(?:what|how|why|which|who|where|when)\s+(?:is|are|was|were|do|does|did|can|should)\s+(?:the|this|that|it|its|i|you|we)\b", title):
         return "Write the title itself, not a question."
     return ""
 
@@ -288,6 +288,9 @@ def extract(
         raise WriterError(f"The notes are too long ({len(notes)} characters). The limit is {MAX_CHARS}.")
     if basic_checks.no_secrets(notes, {}).status != PASS:
         raise WriterError("The notes may contain a key or password, so they weren't sent to the AI service. Remove it and try again.")
+    # the title answers go into the report and the saved notes too, each with its item, so they're checked the same way
+    if titles and basic_checks.no_secrets("\n".join(f"{key}: {value}" for key, value in titles.items()), {}).status != PASS:
+        raise WriterError("A title you gave may contain a key or password, so the report wasn't written. Remove it and try again.")
     # triple quotes in the notes would end them early in the prompt
     prompt = (SHORT_PROMPT if model == local_model.MODEL_ID else PROMPT).format(notes=notes.replace('"""', "'''"), **_days(day or date.today(), first_section))
     try:
