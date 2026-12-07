@@ -632,6 +632,7 @@ def test_no_rules_on_isnt_all_passed_and_an_empty_greeting_gets_the_usual_one(cl
     result = client.post("/api/reports/write", headers=mike, json=body).json()
     assert result["summary"] == "No rules checked" and "Good morning" in result["text"]
 
+
 def test_failed_rules_are_hints_and_titles_reach_the_writer(client, monkeypatch):
     seen = {}
 

@@ -123,8 +123,9 @@ def _evidence(found) -> Evidence:
     return Evidence({status for _, status, denied in found if not denied}, {status for _, status, denied in found if denied})
 
 
-# Words that only say when, so "yesterday issue 95, 96, 97 - done" is still one list waiting for "done"
-DAY_WORDS = re.compile(r"(?i)\b(?:yesterday|today|tonight|tomorrow|this (?:morning|afternoon|evening|week)|last week|(?:the )?weekend)\b|昨日|今日|明日")
+# A word that only says when, before the numbers, so "yesterday issue 95, 96, 97 - done" is still one list waiting for
+# "done". After them it stays: "issue 95 tomorrow, 96 done" doesn't make 95 done
+DAY_WORDS = re.compile(r"(?i)^\W*(?:(?:yesterday|today|tonight|tomorrow|this (?:morning|afternoon|evening|week)|last week|(?:the )?weekend)\b|昨日|今日|明日)")
 
 
 def by_number(notes: str) -> dict[str, Evidence]:

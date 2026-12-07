@@ -20,7 +20,7 @@ const TITLE = "What is the title of:";
 export function titleProblem(title: string): string {
   const text = title.trim();
   if (!/[\p{L}]/u.test(text)) return "Write the title in words, not only a number.";
-  if (text.endsWith("?") || /^(?:what|how|why|which|who|where|when)\b/i.test(text)) return "Write the title itself, not a question.";
+  if (text.endsWith("?") || /^(?:what|how|why|which|who|where|when)\s+(?:is|are|was|were|do|does|did|can|should)\b/i.test(text)) return "Write the title itself, not a question.";
   return "";
 }
 

@@ -128,7 +128,7 @@ class WriteIn(In):
     repo: str = Field("", max_length=200)
     greeting: str = Field("", max_length=300)
     answers: list[Answer] = Field([], max_length=50)  # to the questions about the notes, written as notes
-    titles: dict[str, Answer] = Field({}, max_length=50)  # to "What is the title of", by its item: code gives each to its task
+    titles: dict[Annotated[str, Field(max_length=200)], Answer] = Field({}, max_length=50)  # to "What is the title of", by its item: code gives each to its task
     check_ai: bool = True
 
     _day = field_validator("day")(near_today)

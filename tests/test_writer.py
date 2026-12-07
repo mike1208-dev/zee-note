@@ -741,12 +741,37 @@ def test_title_answers_go_to_their_own_tasks():
     titles = {item.issue: item.task for item in draft.done}
     assert titles == {"96": "Fix the login page", "98": ""}  # "123" can't be a title, so 98 is still asked about
     assert any(question.startswith("What is the title of:") and "issue-98" in question and "issue-96" not in question for question in draft.questions)
-    assert "issue-96: Fix the login page" in draft.notes and "123" not in draft.notes  # kept with the report's notes
+    assert "Title of issue-96: Fix the login page" in draft.notes and "123" not in draft.notes  # kept with the report's notes
+
+
+def test_a_title_for_a_pr_reaches_it_when_the_ai_calls_it_an_issue():
+    # the question showed "PR #102", as the notes call it, but the AI gives it as issue 102 again
+    answer = {**ANSWER, "done": [{"task": "", "issue": "102", "status": "Merged", "refs": []}], "plans": []}
+    draft = extract("yesterday pr 102 merged. no blockers", client=FakeClient(answer), day=date(2026, 11, 25), titles={"PR #102": "Fix login", "issue-7": "Not a task here"})
+    assert [item.task for item in draft.done] == ["Fix login"]
+    assert not any(question.startswith("What is the title of:") for question in draft.questions)
+    assert "Not a task here" not in draft.notes  # only the titles given to a task
+
+
+def test_a_title_isnt_a_status_from_the_notes():
+    answer = {**ANSWER, "done": [{"task": "", "issue": "96", "status": "In progress", "refs": []}], "plans": []}
+    draft = extract("yesterday issue 96 in progress. no blockers", client=FakeClient(answer), day=date(2026, 11, 25), titles={"issue-96": "Close stale sessions"})
+    assert draft.done[0].task == "Close stale sessions" and draft.done[0].status == "In progress"
+    assert not any("both that this is finished" in question for question in draft.questions)
 
 
 @pytest.mark.parametrize(
     "title, problem",
-    [("123", "in words"), ("#42", "in words"), ("what is the title of this pr", "not a question"), ("Is it done?", "not a question"), ("Fix the login page", ""), ("v2 release", "")],
+    [
+        ("123", "in words"),
+        ("#42", "in words"),
+        ("what is the title of this pr", "not a question"),
+        ("Is it done?", "not a question"),
+        ("Fix the login page", ""),
+        ("v2 release", ""),
+        ("How-to guide for onboarding", ""),
+        ("Where clause fix in search", ""),
+    ],
 )
 def test_an_answer_that_cant_be_a_title(title, problem):
     from checker.writer import title_problem
@@ -763,3 +788,5 @@ def test_a_rule_about_a_part_still_to_fill_in_isnt_a_point_of_its_own():
     questions = ["What is the title of: issue-96"]
     assert points_to_check(questions, [placeholder, other], edited=False) == [*questions, "Clear and short: Too long"]
     assert points_to_check([], [placeholder], edited=False) == ["Concrete tasks: Vague placeholders. \"[add the title]\""]  # nothing open asks for it
+    blockers = CheckResult(rule_id="real_blockers", title="Real blockers", status="FAIL", where='"[add your blockers, or None]"', message="No blockers.")
+    assert points_to_check(questions, [blockers], edited=True) == [*questions, "Real blockers: No blockers. \"[add your blockers, or None]\""]  # asked about a title only

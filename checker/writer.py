@@ -267,7 +267,8 @@ def title_problem(title: str) -> str:
     title = title.strip()
     if not re.search(r"[^\W\d_]", title):
         return "Write the title in words, not only a number."
-    if title.endswith("?") or re.match(r"(?i)(?:what|how|why|which|who|where|when)\b", title):
+    # "What is the title", but not a title such as "How-to guide for onboarding" or "Where clause fix"
+    if title.endswith("?") or re.match(r"(?i)(?:what|how|why|which|who|where|when)\s+(?:is|are|was|were|do|does|did|can|should)\b", title):
         return "Write the title itself, not a question."
     return ""
 
@@ -316,15 +317,7 @@ def extract(
         **{name: _text(data.get(name)) for name in ("reviewer", "report_date")},
         notes=notes,
     )
-    titles = {key: value.strip() for key, value in (titles or {}).items() if not title_problem(value)}
-    if titles:
-        for item in [*draft.done, *draft.plans]:
-            key = f"issue-{item.issue}" if item.issue else item.refs[0] if item.refs else ""
-            if not item.task and key in titles:
-                item.task = titles[key]
-        # in the notes too, so the checks find the title there, and the saved notes keep it
-        notes = draft.notes = notes.rstrip() + "".join(f"\n{key}: {value}" for key, value in titles.items())
-    return check_facts(draft, notes, day or date.today(), first_section)
+    return check_facts(draft, notes, day or date.today(), first_section, titles)
 
 
 def _numbers(text: str) -> set[str]:
@@ -465,9 +458,10 @@ def _list_question(question: str, items: list[str]) -> list[str]:
     return [f"{question} {'; '.join(dict.fromkeys(items))}"] if items else []
 
 
-def check_facts(draft: Draft, notes: str, day: date, first_section: str = "Yesterday") -> Draft:
+def check_facts(draft: Draft, notes: str, day: date, first_section: str = "Yesterday", titles: dict[str, str] | None = None) -> Draft:
     """
     Removes what the notes don't support, and adds a question for what is missing or doubtful.
+    titles: the answers to "What is the title of", by its item, for the tasks that have none.
     """
     ask, low = draft.questions, notes.lower()
     tasks = [*draft.done, *draft.plans]
@@ -561,6 +555,17 @@ def check_facts(draft: Draft, notes: str, day: date, first_section: str = "Yeste
     if not tasks and not draft.blockers and not draft.older and not draft.later:
         raise WriterError("No tasks were found in your notes. Write what you did, what you'll do, and any blockers.")
 
+    # The title answers, once the refs are final, so the key is the one the question showed ("PR #102", not the AI's "issue-102")
+    worded = notes  # the notes with the titles given, for the checks of words and numbers, but not of statuses
+    titles = {key: value.strip() for key, value in (titles or {}).items() if not title_problem(value)}
+    for item in [item for item in tasks if not item.task] if titles else []:
+        key = f"issue-{item.issue}" if item.issue else item.refs[0]
+        title = titles.get(key) or next((value for name, value in titles.items() if re.findall(r"\d+", name) == re.findall(r"\d+", key) and re.search(r"\d", key)), "")
+        if title:
+            item.task = title
+            worded += f"\nTitle of {key}: {title}"
+    if worded != notes:
+        draft.notes = worded  # the saved notes keep the titles
     ask += _list_question("What is the title of:", [f"issue-{item.issue}" if item.issue else item.refs[0] for item in tasks if not item.task])
     vague = [item.task for item in tasks if item.task and not item.issue and (VAGUE.search(item.task) or len(item.task.split()) <= 2 and not item.refs)]
     ask += _list_question("What exactly was done, or will be done?", vague)
@@ -619,11 +624,11 @@ def check_facts(draft: Draft, notes: str, day: date, first_section: str = "Yeste
     texts = [*(text for item in tasks for text in (item.task, item.purpose)), *draft.blockers, *draft.others, draft.overall]
     doubtful = []
     for line in filter(None, texts):
-        if extra := _numbers(line) - _numbers(notes):
+        if extra := _numbers(line) - _numbers(worded):
             ask.append(f"Check this number, which isn't in your notes ({', '.join(sorted(extra))}): {line}")
-        elif not _is_japanese(notes) and _share(line, notes) < 0.5:
+        elif not _is_japanese(notes) and _share(line, worded) < 0.5:
             doubtful.append(line)
-    doubtful += [item.task for item in draft.done if item.task not in doubtful and not _is_japanese(notes) and not _has_verb(item.task, notes)]
+    doubtful += [item.task for item in draft.done if item.task not in doubtful and not _is_japanese(notes) and not _has_verb(item.task, worded)]
     ask += _list_question("Is this right? It isn't clearly in your notes:", doubtful)
     past = [item.task for item in draft.plans if re.match(r"(?i)(?:\w{3,}ed|wrote|ran|met|sent|built|found)\b", item.task) and not re.match(r"(?i)(?:need|proceed|feed|embed)", item.task)]
     ask += _list_question("Is this a plan, or is it done already?", past)

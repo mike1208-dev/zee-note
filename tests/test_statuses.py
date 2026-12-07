@@ -112,6 +112,8 @@ def test_numbers_right_after_japanese_text_are_found():
         ("issue 95, 96, 97 - done", {"95": {"Done"}, "96": {"Done"}, "97": {"Done"}}),
         # a word about the work still keeps it apart
         ("worked on issue 95, 96 merged", {"95": set(), "96": {"Merged"}}),
+        # and so does a day after the number: 95 is for tomorrow, not done
+        ("issue 95 tomorrow, 96 done", {"95": set(), "96": {"Done"}}),
     ],
 )
 def test_a_status_after_a_list_counts_for_each_number(notes, expected):

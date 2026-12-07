@@ -9,14 +9,26 @@ NOT_POINTS = (AI_OFF, LOCAL_OFF)  # rules skipped on purpose, not something the 
 SAME_POINT = {"status_or_result": "What is the status", "concrete_tasks": "What exactly", "terms_explained": "A reader who", "real_blockers": "Do you have any blockers"}
 
 
+# The writer's question that asks for each part still to fill in
+FILL_IN_ASKS = dict(zip(TO_FILL_IN, (("What did you do yesterday?", "What will you do today?"), ("Do you have any blockers?",), ("What is the title of:",))))
+
+
+def _asked(text: str, questions: list[str]) -> bool:
+    """
+    Whether the text is about parts still to fill in, and an open question asks for each of them.
+    """
+    parts = [part for part in TO_FILL_IN if part in text]
+    return bool(parts) and all(any(question.startswith(FILL_IN_ASKS[part]) for question in questions) for part in parts)
+
+
 def points_to_check(questions: list[str], results, edited: bool) -> list[str]:
     """
     The questions and the failed rules, with each point only once.
     """
     points, skipped = list(questions), {}
     for result in results:
-        if questions and any(part in f"{result.message} {result.where}" for part in TO_FILL_IN):
-            continue  # about a part still to fill in, such as a missing title, which an open question already asks for
+        if _asked(f"{result.message} {result.where}", questions):
+            continue  # such as a missing title, which an open question already asks for
         same = [point for point in points if result.rule_id in SAME_POINT and point.startswith(SAME_POINT[result.rule_id])]
         if result.status == PASS and edited:  # the edits answered it
             points = [point for point in points if point not in same]
