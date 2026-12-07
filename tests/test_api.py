@@ -443,7 +443,7 @@ def test_the_owner_sets_up_teams_and_people(client):
     assert team["name"] == "Web Team" and client.post("/api/teams", headers=carla, json={"name": "web team"}).status_code == 422  # the same name
     assert client.post("/api/teams", headers=sign_in(client, "illia"), json={"name": "Mine"}).status_code == 403  # owners only
     people = client.put(f"/api/teams/{team['id']}/people", headers=carla, json={"name": "Raj", "email": "Raj@Contoso.ai", "role": "Manager"}).json()
-    assert people == [{"email": "raj@contoso.ai", "name": "Raj", "role": "Manager", "has_password": False}]
+    assert people == [{"email": "raj@contoso.ai", "name": "Raj", "role": "Manager", "has_password": False, "has_link": False}]
     for email in ("mike@zeenote.ai", "admin@zeenote.ai", "carla@contoso.ai"):  # another company's, ZeeNote's own, the owner
         assert client.put(f"/api/teams/{team['id']}/people", headers=carla, json={"name": "X", "email": email}).status_code == 422
     raj = from_link(client, carla, "raj@contoso.ai")
@@ -561,6 +561,25 @@ def test_a_person_taken_out_of_every_team_cant_use_their_link(client):
     # added again, they set a new password from a new link
     client.put(f"/api/teams/{support}/people", headers=dan, json={"email": "leo@zeenote.ai", "name": "Leo", "role": "Member"})
     assert client.get("/api/me", headers=from_link(client, dan, "leo@zeenote.ai")).status_code == 200
+
+
+def test_adding_someone_to_another_team_keeps_their_link(client):
+    dan = sign_in(client, "dan")
+    cova, support = team_id(client, dan, "Cova Team"), team_id(client, dan, "Support Team")
+    client.put(f"/api/teams/{cova}/people", headers=dan, json={"name": "Sara", "email": "sara@zeenote.ai", "role": "Member"})
+    link = client.post("/api/links", headers=dan, json={"email": "sara@zeenote.ai"}).json()
+    people = client.put(f"/api/teams/{support}/people", headers=dan, json={"name": "Sara", "email": "sara@zeenote.ai", "role": "Member"}).json()
+    assert next(who for who in people if who["email"] == "sara@zeenote.ai")["has_link"]  # so the web app makes no new one
+    assert client.post("/api/password", json={"token": link["token"], "password": "saras-own-secret"}).status_code == 200
+
+
+def test_trying_while_held_doesnt_make_the_wait_longer(client):
+    for _ in range(main.MOST_TRIES):
+        client.post("/api/login", json={"email": "mike@zeenote.ai", "password": "a-wrong-guess"})
+    for _ in range(3):
+        assert client.post("/api/login", json={"email": "mike@zeenote.ai", "password": PASSWORD}).status_code == 429
+    with client.app.state.pool.connection() as conn:
+        assert conn.execute("select count(*) as n from login_failures where email = 'mike@zeenote.ai'").fetchone()["n"] == main.MOST_TRIES
 
 
 def test_the_admins_password_takes_as_long_as_anyones(client, monkeypatch):

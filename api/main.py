@@ -392,7 +392,10 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
 
     def people_of(conn, team_id: int) -> list[dict]:
         rows = conn.execute(
-            "select email, name, role, password_hash is not null as has_password from members join users using (email) where team_id = %s order by role, name", (team_id,)
+            "select email, name, role, password_hash is not null as has_password,"
+            " exists (select 1 from password_links where password_links.email = users.email and used_at is null and expires_at > now()) as has_link"
+            " from members join users using (email) where team_id = %s order by role, name",
+            (team_id,),
         )
         return [dict(row) for row in rows]
 
@@ -456,6 +459,11 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
                     (*key, LOCK_SECONDS),
                 ).fetchone()["tries"]
                 if tries > MOST_TRIES:  # this try's own row is counted too
+                    # a try that wasn't checked isn't a wrong password: taken back, so trying while held doesn't make the wait longer
+                    conn.execute(
+                        "delete from login_failures where ctid = (select ctid from login_failures where email = %s and address = %s order by failed_at desc limit 1)", key
+                    )
+                    conn.commit()
                     raise HTTPException(429, "Too many wrong passwords. Wait 15 minutes and try again.")
             # the admin's password is checked against a hash as well, so every email takes as long as a wrong password,
             # and the admin's can't be told apart by the time it takes. Someone with no password yet, or no one, too

@@ -7,7 +7,8 @@ import { Icon } from "@/components/Icon";
 import { Select } from "@/components/Select";
 import { LinkBox, makeLink, type MadeLink } from "@/components/LinkBox";
 
-type Person = { email: string; name: string; role: "Manager" | "Member"; has_password: boolean };
+// has_link: a link to set a password is out and still works, so adding them to another team doesn't replace it
+type Person = { email: string; name: string; role: "Manager" | "Member"; has_password: boolean; has_link: boolean };
 type NewPerson = { name: string; email: string; role: "Manager" | "Member" };
 const NOBODY: NewPerson = { name: "", email: "", role: "Member" };
 
@@ -66,7 +67,7 @@ export function TeamsAndPeople({ onDone }: { onDone: (message: string) => void }
       const added = now.find((who) => who.email === person.email.trim().toLowerCase());
       const renamed = added && added.name !== person.name.trim() ? ` They're already in ZeeNote as ${added.name}.` : "";
       setPerson(NOBODY);
-      if (added && !added.has_password) {
+      if (added && !added.has_password && !added.has_link) {
         // someone new: their link at once, to send them
         const made = await makeLink(added.email, added.name).catch((e: Error) => e);
         if (made instanceof Error) {
@@ -75,7 +76,10 @@ export function TeamsAndPeople({ onDone }: { onDone: (message: string) => void }
           setLink(made);
           onDone(`${added.name} is in the ${team?.name} now. Send them the link below to set their password.${renamed}`);
         }
-      } else onDone(`${added?.name ?? person.name.trim()} is in the ${team?.name} now.${renamed}`);
+      } else {
+        const waiting = added && !added.has_password ? " The sign-in link you made them before still works." : "";
+        onDone(`${added?.name ?? person.name.trim()} is in the ${team?.name} now.${renamed}${waiting}`);
+      }
     } catch (e) {
       const fields = e instanceof ApiError ? e.fields : {};
       setProblems(fields);

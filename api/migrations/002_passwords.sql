@@ -3,6 +3,10 @@
 -- argon2 only, never the password itself. Null until the person sets one from their link
 alter table users add column password_hash text;
 
+-- Anyone with the shared password could sign in as anyone, so those sign-ins end: each person signs in again with their
+-- own password. The admin's was their own already
+delete from sessions where email not in (select email from users where admin);
+
 -- The one-time links to set a password: for someone new, or after a forgotten one. Only a hash of the link's secret is
 -- kept, so the table alone opens no account. A link works once, until expires_at
 create table password_links (
