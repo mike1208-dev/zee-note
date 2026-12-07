@@ -358,12 +358,16 @@ export default function WritePage() {
                   </button>
                   <span className="faint small">{notes.length.toLocaleString("en-US")} / 8,000</span>
                 </div>
-                <button className="btn main" disabled={writing || !notes.trim()}>
+                <button className="btn main" disabled={writing || !notes.trim()} aria-describedby="check-notes-does">
                   {busy === "checking" ? "Checking…" : <>Check notes <Icon name="arrow" size={14} /></>}
                 </button>
               </div>
             </section>
-            <p className="hint" style={{ marginTop: -10 }}>
+            {/* the button does more than its name says: it also writes the report when nothing is missing */}
+            <p id="check-notes-does" className="hint" style={{ marginTop: -10 }}>
+              <Icon name="file" size={13} /> Check notes reads your notes and asks about anything missing. With nothing to ask, it writes the report right away.
+            </p>
+            <p className="hint" style={{ marginTop: -14 }}>
               <Icon name="lock" size={13} /> Don&apos;t write keys or passwords: your notes are sent to an AI service.
             </p>
 
@@ -411,7 +415,7 @@ export default function WritePage() {
                   <span className="icon-ring"><Icon name="file" size={20} /></span>
                   <b>{asked ? "Answer the questions first" : "Your report shows up here"}</b>
                   <span className="small">
-                    {asked ? <>Then click <b>Write report</b>.</> : <>Write your notes and click <b>Check notes</b>. ZeeNote asks about anything missing first.</>}
+                    {asked ? <>Then click <b>Write report</b>.</> : <>Write your notes and click <b>Check notes</b>. ZeeNote asks about anything missing first, or writes the report right away.</>}
                   </span>
                   {!asked && !notes.trim() && (
                     <button type="button" className="btn sm accent" style={{ marginTop: 10 }} onClick={() => setNotes(SAMPLE)}>
@@ -505,7 +509,7 @@ export default function WritePage() {
                 {(["done", "plan"] as const).map((name, i) => (
                   <label key={name}>
                     <span>{i === 0 ? firstSection : "Today"} (hours)</span>
-                    <input {...field(name)} type="number" min={0} max={24} step={0.5} value={hours[i]} disabled={writing}
+                    <input {...field(name)} type="number" inputMode="decimal" min={0} max={24} step={0.5} value={hours[i]} disabled={writing}
                       onChange={(event) => { setHours(i === 0 ? [event.target.value, hours[1]] : [hours[0], event.target.value]); clear(name); }} />
                     {problem(name)}
                   </label>
