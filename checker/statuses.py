@@ -125,7 +125,9 @@ def _evidence(found) -> Evidence:
 
 # A word that only says when, before the numbers, so "yesterday issue 95, 96, 97 - done" is still one list waiting for
 # "done". After them it stays: "issue 95 tomorrow, 96 done" doesn't make 95 done
-DAY_WORDS = re.compile(r"(?i)^\W*(?:(?:yesterday|today|tonight|tomorrow|this (?:morning|afternoon|evening|week)|last week|(?:the )?weekend)\b|昨日|今日|明日)")
+# Only past and present ones: work planned for later has no status yet, so "tomorrow issue 95, issue 96 merged" doesn't
+# make 95 merged
+DAY_WORDS = re.compile(r"(?i)^\W*(?:(?:yesterday|today|this (?:morning|afternoon|evening|week)|last week|(?:the )?weekend)\b|昨日|今日)")
 
 
 def by_number(notes: str) -> dict[str, Evidence]:

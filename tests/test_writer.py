@@ -750,7 +750,14 @@ def test_a_title_for_a_pr_reaches_it_when_the_ai_calls_it_an_issue():
     draft = extract("yesterday pr 102 merged. no blockers", client=FakeClient(answer), day=date(2026, 11, 25), titles={"PR #102": "Fix login", "issue-7": "Not a task here"})
     assert [item.task for item in draft.done] == ["Fix login"]
     assert not any(question.startswith("What is the title of:") for question in draft.questions)
-    assert "Not a task here" not in draft.notes  # only the titles given to a task
+    assert "Title of issue-7: Not a task here" in draft.notes  # matching no task, it's still kept, never dropped
+
+
+def test_a_title_answer_wins_over_one_the_ai_made_up_this_time():
+    # asked "What is the title of: issue-96", but on Write report the AI gives issue 96 a title of its own
+    answer = {**ANSWER, "done": [{"task": "Issue 96 work", "issue": "96", "status": "", "refs": []}], "plans": []}
+    draft = extract("yesterday worked on issue 96. no blockers", client=FakeClient(answer), day=date(2026, 11, 25), titles={"issue-96": "Fix login redirect"})
+    assert draft.done[0].task == "Fix login redirect" and "Title of issue-96: Fix login redirect" in draft.notes
 
 
 def test_a_title_isnt_a_status_from_the_notes():
@@ -771,6 +778,9 @@ def test_a_title_isnt_a_status_from_the_notes():
         ("v2 release", ""),
         ("How-to guide for onboarding", ""),
         ("Where clause fix in search", ""),
+        ("What is new banner", ""),
+        ("Who is online widget", ""),
+        ("How do I reset my password", "not a question"),
     ],
 )
 def test_an_answer_that_cant_be_a_title(title, problem):

@@ -267,8 +267,8 @@ def title_problem(title: str) -> str:
     title = title.strip()
     if not re.search(r"[^\W\d_]", title):
         return "Write the title in words, not only a number."
-    # "What is the title", but not a title such as "How-to guide for onboarding" or "Where clause fix"
-    if title.endswith("?") or re.match(r"(?i)(?:what|how|why|which|who|where|when)\s+(?:is|are|was|were|do|does|did|can|should)\b", title):
+    # "What is the title", but not a title such as "How-to guide for onboarding", "Where clause fix" or "What is new banner"
+    if title.endswith("?") or re.match(r"(?i)(?:what|how|why|which|who|where|when)\s+(?:is|are|was|were|do|does|did|can|should)\s+(?:the|this|that|it|its|i|you|we)\b", title):
         return "Write the title itself, not a question."
     return ""
 
@@ -558,12 +558,21 @@ def check_facts(draft: Draft, notes: str, day: date, first_section: str = "Yeste
     # The title answers, once the refs are final, so the key is the one the question showed ("PR #102", not the AI's "issue-102")
     worded = notes  # the notes with the titles given, for the checks of words and numbers, but not of statuses
     titles = {key: value.strip() for key, value in (titles or {}).items() if not title_problem(value)}
-    for item in [item for item in tasks if not item.task] if titles else []:
-        key = f"issue-{item.issue}" if item.issue else item.refs[0]
-        title = titles.get(key) or next((value for name, value in titles.items() if re.findall(r"\d+", name) == re.findall(r"\d+", key) and re.search(r"\d", key)), "")
-        if title:
-            item.task = title
-            worded += f"\nTitle of {key}: {title}"
+
+    def title_for(key: str) -> str:  # its own answer, or the one for the same number ("PR #102" for "issue-102"), used once
+        name = key if key in titles else next((name for name in titles if re.search(r"\d", key) and re.findall(r"\d+", name) == re.findall(r"\d+", key)), "")
+        return titles.pop(name) if name else ""
+
+    # first the tasks still without a title, then a task the AI gave a title of its own this time: the person's answer is
+    # the title they were asked for
+    for untitled in (True, False):
+        for item in [item for item in tasks if (not item.task) == untitled and (item.issue or item.refs)] if titles else []:
+            key = f"issue-{item.issue}" if item.issue else item.refs[0]
+            if title := title_for(key):
+                item.task = title
+                worded += f"\nTitle of {key}: {title}"
+    for key, title in titles.items():  # an answer no task matches any more is still kept with the notes, never dropped
+        worded += f"\nTitle of {key}: {title}"
     if worded != notes:
         draft.notes = worded  # the saved notes keep the titles
     ask += _list_question("What is the title of:", [f"issue-{item.issue}" if item.issue else item.refs[0] for item in tasks if not item.task])
