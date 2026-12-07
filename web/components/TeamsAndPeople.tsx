@@ -1,16 +1,18 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { api, ApiError, type Me } from "@/lib/api";
 import { useSession } from "@/lib/session";
 import { Icon } from "@/components/Icon";
 import { Select } from "@/components/Select";
+import { LinkBox, makeLink, type MadeLink } from "@/components/LinkBox";
 
-type Person = { email: string; name: string; role: "Manager" | "Member" };
+type Person = { email: string; name: string; role: "Manager" | "Member"; has_password: boolean };
 type NewPerson = { name: string; email: string; role: "Manager" | "Member" };
 const NOBODY: NewPerson = { name: "", email: "", role: "Member" };
 
-// The owner's teams and the people in each. Someone new joins the company and signs in with the shared password of v1
+// The owner's teams and the people in each. Someone new joins the company, and sets their password from a one-time link
+// that the owner makes here and sends them. The same link, made again, resets a forgotten password
 export function TeamsAndPeople({ onDone }: { onDone: (message: string) => void }) {
   const { me, changeMe } = useSession();
   const [teamId, setTeamId] = useState(me.teams[0]?.id ?? 0);
@@ -21,6 +23,7 @@ export function TeamsAndPeople({ onDone }: { onDone: (message: string) => void }
   const [problems, setProblems] = useState<Partial<Record<keyof NewPerson, string>>>({});
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [link, setLink] = useState<MadeLink | null>(null);
   const team = me.teams.find((item) => item.id === teamId);
 
   useEffect(() => {
@@ -28,6 +31,7 @@ export function TeamsAndPeople({ onDone }: { onDone: (message: string) => void }
     let stale = false; // another team chosen before the reply came
     setPeople(null);
     setError("");
+    setLink(null);
     api<Person[]>(`/teams/${teamId}/people`).then((list) => !stale && setPeople(list)).catch((e) => !stale && setError(e.message));
     return () => {
       stale = true;
@@ -61,12 +65,28 @@ export function TeamsAndPeople({ onDone }: { onDone: (message: string) => void }
       setPeople(now);
       const added = now.find((who) => who.email === person.email.trim().toLowerCase());
       const renamed = added && added.name !== person.name.trim() ? ` They're already in ZeeNote as ${added.name}.` : "";
-      onDone(`${added?.name ?? person.name.trim()} is in the ${team?.name} now.${renamed}`);
       setPerson(NOBODY);
+      if (added && !added.has_password) {
+        // someone new: their link at once, to send them
+        setLink(await makeLink(added.email, added.name).catch(() => null));
+        onDone(`${added.name} is in the ${team?.name} now. Send them the link below to set their password.${renamed}`);
+      } else onDone(`${added?.name ?? person.name.trim()} is in the ${team?.name} now.${renamed}`);
     } catch (e) {
       const fields = e instanceof ApiError ? e.fields : {};
       setProblems(fields);
       if (!Object.keys(fields).length) setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function newLink(who: Person) {
+    setBusy(true);
+    setError("");
+    try {
+      setLink(await makeLink(who.email, who.name));
+    } catch (e) {
+      setError((e as Error).message);
     } finally {
       setBusy(false);
     }
@@ -77,6 +97,7 @@ export function TeamsAndPeople({ onDone }: { onDone: (message: string) => void }
     setError("");
     try {
       setPeople(await api<Person[]>(`/teams/${teamId}/people/${encodeURIComponent(who.email)}`, { method: "DELETE" }));
+      if (link?.email === who.email) setLink(null);
       onDone(`${who.name} is out of the ${team?.name}. Their reports stay.`);
     } catch (e) {
       setError((e as Error).message);
@@ -100,7 +121,7 @@ export function TeamsAndPeople({ onDone }: { onDone: (message: string) => void }
       <div className="card-head">
         <div>
           <h2>Teams and people</h2>
-          <p className="soft small">Add teams, and the people in each. New people sign in with their email and the shared password.</p>
+          <p className="soft small">Add teams, and the people in each. Each person sets their own password from a link you send them.</p>
         </div>
       </div>
       <div className="card-body">
@@ -135,17 +156,29 @@ export function TeamsAndPeople({ onDone }: { onDone: (message: string) => void }
             ) : (
               <ul className="people">
                 {people.map((who) => (
-                  <li key={who.email}>
-                    <span className="avatar" aria-hidden="true">{who.name[0]}</span>
-                    <span className="grow">
-                      <b>{who.name}</b>
-                      <span className="faint small">{who.email}</span>
-                    </span>
-                    <span className={`tag ${who.role === "Manager" ? "" : "off"}`}>{who.role}</span>
-                    <button type="button" className="btn ghost icon danger" onClick={() => remove(who)} disabled={busy} aria-label={`Take ${who.name} out of the team`} title="Take out of the team">
-                      <Icon name="trash" size={14} />
-                    </button>
-                  </li>
+                  <Fragment key={who.email}>
+                    <li>
+                      <span className="avatar" aria-hidden="true">{who.name[0]}</span>
+                      <span className="grow">
+                        <b>{who.name}</b>
+                        <span className="faint small">{who.email}{!who.has_password && " · no password yet"}</span>
+                      </span>
+                      <span className={`tag ${who.role === "Manager" ? "" : "off"}`}>{who.role}</span>
+                      {/* someone new: the link to set a password. Someone who forgot theirs: a link to set a new one */}
+                      <button type="button" className="btn ghost sm" onClick={() => newLink(who)} disabled={busy}
+                        title={who.has_password ? "A link to set a new password, for a forgotten one" : "A link to set their password"}>
+                        <Icon name="lock" size={13} /> {who.has_password ? "Reset link" : "Sign-in link"}
+                      </button>
+                      <button type="button" className="btn ghost icon danger" onClick={() => remove(who)} disabled={busy} aria-label={`Take ${who.name} out of the team`} title="Take out of the team">
+                        <Icon name="trash" size={14} />
+                      </button>
+                    </li>
+                    {link?.email === who.email && (
+                      <li className="link-row">
+                        <LinkBox link={link} onClose={() => setLink(null)} />
+                      </li>
+                    )}
+                  </Fragment>
                 ))}
               </ul>
             )}

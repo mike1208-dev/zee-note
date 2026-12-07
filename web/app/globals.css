@@ -282,3 +282,9 @@ table.companies tr:last-child td { border-bottom: 0; }
 .people li:first-child { border-top: 0; }
 .people .grow { display: grid; line-height: 1.35; }
 .people b { font-weight: 500; }
+.people li.link-row { display: block; border-top: 0; padding-top: 0; }
+/* a one-time link to set a password, for the owner to send */
+.link-box { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
+/* read by screen readers only */
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.link-box input { flex: 1; min-width: 0; font: 12.5px var(--mono); }

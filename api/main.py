@@ -8,9 +8,6 @@ Run it with:  uvicorn api.main:app --reload
 import os
 import re
 import secrets
-import threading
-import time
-from collections import defaultdict
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict
 from datetime import date
@@ -27,7 +24,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 load_dotenv()  # GROQ_API_KEY and DATABASE_URL from .env, before the checker and api/db.py read them
 
-from api import db  # noqa: E402
+from api import db, passwords  # noqa: E402
 from checker.markup import to_html, to_slack  # noqa: E402
 from checker.points import points_to_check, split_point  # noqa: E402
 from checker.report import count, run_checks  # noqa: E402
@@ -39,6 +36,9 @@ from checker.writer import GREETING, UNUSED_RULES, Draft, Layout, Settings, Task
 REPO = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+")
 SESSION_DAYS = 14  # a sign-in lasts this long
 MOST_TRIES, LOCK_SECONDS = 10, 15 * 60  # wrong passwords for one email before it waits
+# How long a link to set a password works: a week for someone new, a day after a forgotten password. The owner sends it
+NEW_LINK_HOURS, RESET_LINK_HOURS = 7 * 24, 24
+RUN_OUT = "This link has run out or was used already. Ask your company's owner for a new one."
 # The proxies in front of the API that add the address they got the request from to X-Forwarded-For: 1 on Render, 2 with
 # the web app on Cloudflare in front of it. 0 (on this computer) trusts no header, as anyone can send one
 PROXIES = int(os.getenv("ZEENOTE_PROXIES") or 0)
@@ -99,8 +99,27 @@ class In(BaseModel):
 
 
 class Login(In):
-    email: str
+    email: str = Field(max_length=200)
+    password: str = Field(max_length=passwords.LONGEST)  # longer ones would only make hashing slow
+
+
+class LinkIn(In):
+    email: str = Field(max_length=200)
+
+
+class TokenIn(In):
+    token: str = Field(max_length=100)
+
+
+class PasswordIn(TokenIn):
     password: str
+
+    @field_validator("password")
+    @classmethod
+    def strong(cls, password: str) -> str:
+        if found := passwords.problem(password):
+            raise ValueError(found)
+        return password
 
 
 LONGEST_REPORT = 20_000  # characters; a daily report is far shorter
@@ -291,7 +310,7 @@ SAMPLE_DRAFT = Draft(
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # without a password of its own, anyone with the link could sign in as the sample owner: the API doesn't start
+    # the admin is the way into a new database, so not with a guessable password: the API doesn't start
     if problem := db.password_problem():
         raise RuntimeError(problem)
     yield
@@ -372,7 +391,9 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
             raise HTTPException(403, "Only the company's owner can change its teams.")
 
     def people_of(conn, team_id: int) -> list[dict]:
-        rows = conn.execute("select email, name, role from members join users using (email) where team_id = %s order by role, name", (team_id,))
+        rows = conn.execute(
+            "select email, name, role, password_hash is not null as has_password from members join users using (email) where team_id = %s order by role, name", (team_id,)
+        )
         return [dict(row) for row in rows]
 
     def in_team(conn, user, team_id: int) -> None:
@@ -405,38 +426,100 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
             + (f", {not_checked} not checked" if not_checked else ""),
         }
 
-    # Wrong passwords in this run of the API, by email and the address they come from: someone guessing elsewhere can't
-    # keep a person out. Only for people who exist, so made-up emails don't fill memory
-    failures: dict[tuple[str, str], list[float]] = defaultdict(list)
-    failures_lock = threading.Lock()
-
-    @app.post("/api/login")
-    def login(body: Login, request: Request, conn: psycopg.Connection = Database):
-        email = body.email.strip().lower()
-        key, now = (email, client_address(request)), time.monotonic()
-        with failures_lock:
-            recent = [moment for moment in failures.get(key, []) if now - moment < LOCK_SECONDS]
-            if len(recent) >= MOST_TRIES:
-                raise HTTPException(429, "Too many wrong passwords. Wait 15 minutes and try again.")
-        user = conn.execute("select * from users where email = %s", (email,)).fetchone()
-        password = db.ADMIN_PASSWORD if user and user["admin"] else db.FAKE_PASSWORD
-        if user and user["admin"] and (not password or password == db.FAKE_PASSWORD):
-            raise HTTPException(401, "The ZeeNote admin signs in only with its own password, set as ZEENOTE_ADMIN_PASSWORD in .env.")
-        if not user or not secrets.compare_digest(body.password.encode(), password.encode()):
-            if user:
-                with failures_lock:  # counted from what is there now, so wrong tries at the same time all count
-                    failures[key] = [moment for moment in failures.get(key, []) if now - moment < LOCK_SECONDS] + [now]
-                    if len(failures) > 10_000:  # forget the old ones
-                        for old in [k for k, moments in failures.items() if now - moments[-1] >= LOCK_SECONDS]:
-                            del failures[old]
-            raise HTTPException(401, "Wrong email or password.")
-        with failures_lock:
-            failures.pop(key, None)
+    def new_session(conn, email: str) -> str:
         conn.execute("delete from sessions where created_at <= now() - make_interval(days => %s)", (SESSION_DAYS,))  # old sign-ins
         conn.execute("update users set signed_in_at = now() where email = %s", (email,))
         token = secrets.token_urlsafe(32)
-        conn.execute("insert into sessions (token, email) values (%s, %s)", (token, user["email"]))
-        return {"token": token}
+        conn.execute("insert into sessions (token, email) values (%s, %s)", (token, email))
+        return token
+
+    @app.post("/api/login")
+    def login(body: Login, request: Request):
+        """
+        Wrong passwords are counted in the database, by email and the address they come from, so a restart doesn't start
+        the count again, and someone guessing elsewhere can't keep a person out. Only for people who exist, so made-up
+        emails don't fill the table.
+        """
+        email = body.email.strip().lower()
+        key = (email, client_address(request))
+        with app.state.pool.connection() as conn:  # its own, so a wrong password is committed before the error is sent
+            tries = conn.execute(
+                "select count(*) as tries from login_failures where email = %s and address = %s and failed_at > now() - make_interval(secs => %s)", (*key, LOCK_SECONDS)
+            ).fetchone()["tries"]
+            if tries >= MOST_TRIES:
+                raise HTTPException(429, "Too many wrong passwords. Wait 15 minutes and try again.")
+            user = conn.execute("select * from users where email = %s", (email,)).fetchone()
+            if user and user["admin"]:
+                right = secrets.compare_digest(body.password.encode(), db.ADMIN_PASSWORD.encode())
+            else:  # someone who hasn't set a password yet, or no one, takes as long as a wrong password
+                right = passwords.matches(user["password_hash"] if user else None, body.password)
+            if not right:
+                if user:
+                    conn.execute("delete from login_failures where failed_at <= now() - make_interval(secs => %s)", (LOCK_SECONDS,))  # the old ones
+                    conn.execute("insert into login_failures (email, address) values (%s, %s)", key)
+                conn.commit()
+                raise HTTPException(401, "Wrong email or password.")
+            conn.execute("delete from login_failures where email = %s and address = %s", key)
+            return {"token": new_session(conn, email)}
+
+    @app.post("/api/links")
+    def new_link(body: LinkIn, user=Depends(signed_in), conn: psycopg.Connection = Database):
+        """
+        A one-time link to set a password: the owner makes one for each of their people, the ZeeNote admin for each owner.
+        The person's old password works until they use it. Only the newest link works. The API sends no email: the web
+        app shows the link, and the owner sends it.
+        """
+        email = body.email.strip().lower()
+        person = conn.execute("select * from users where email = %s", (email,)).fetchone()
+        if user["admin"]:
+            allowed = person and person["owner"]
+        elif user["owner"]:
+            allowed = person and person["company_id"] == user["company_id"] and not person["owner"] and not person["admin"]
+        else:
+            raise HTTPException(403, "Only the company's owner can make sign-in links.")
+        if not allowed:
+            raise HTTPException(404, "No owner of a company has this email." if user["admin"] else "No one in your company has this email.")
+        token, hours = secrets.token_urlsafe(32), RESET_LINK_HOURS if person["password_hash"] else NEW_LINK_HOURS
+        conn.execute("delete from password_links where email = %s", (email,))
+        row = conn.execute(
+            "insert into password_links (token_hash, email, expires_at) values (%s, %s, now() + make_interval(hours => %s)) returning "
+            + UTC_TIME.format("expires_at") + " as expires_at",
+            (passwords.token_hash(token), email, hours),
+        ).fetchone()
+        return {"token": token, "expires_at": row["expires_at"], "new": person["password_hash"] is None}
+
+    @app.post("/api/links/check")
+    def check_link(body: TokenIn, conn: psycopg.Connection = Database):
+        """
+        Whose link it is, to greet them on the page where they set their password.
+        """
+        row = conn.execute(
+            "select users.email, users.name, users.password_hash is null as new from password_links join users using (email)"
+            " where token_hash = %s and used_at is null and expires_at > now()",
+            (passwords.token_hash(body.token),),
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, RUN_OUT)
+        return dict(row)
+
+    @app.post("/api/password")
+    def set_password(body: PasswordIn, conn: psycopg.Connection = Database):
+        """
+        Sets the password from a link, and signs the person in. The link is used up at once, so two tabs can't both use it.
+        Every other sign-in of theirs ends: after a forgotten password, someone else may have had it.
+        """
+        row = conn.execute(
+            "update password_links set used_at = now() where token_hash = %s and used_at is null and expires_at > now() returning email",
+            (passwords.token_hash(body.token),),
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, RUN_OUT)
+        email = row["email"]
+        conn.execute("update users set password_hash = %s where email = %s", (passwords.hashed(body.password), email))
+        for table in ("sessions", "login_failures"):
+            conn.execute(f"delete from {table} where email = %s", (email,))
+        conn.execute("delete from password_links where email = %s and used_at is null", (email,))
+        return {"token": new_session(conn, email)}
 
     @app.get("/api/health")
     def health():
@@ -497,8 +580,8 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
     @app.put("/api/teams/{team_id}/people")
     def add_person(team_id: int, body: MemberIn, user=Depends(signed_in), conn: psycopg.Connection = Database):
         """
-        Adds someone to the team, or changes their role. Someone new joins the owner's company and signs in with the
-        shared password of v1.
+        Adds someone to the team, or changes their role. Someone new joins the owner's company, and sets their password
+        from the link the owner makes for them (/api/links).
         """
         owns_team(conn, user, team_id)
         person = conn.execute("select * from users where email = %s", (body.email,)).fetchone()
@@ -523,7 +606,8 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
         if "\x00" in email or not conn.execute("delete from members where team_id = %s and email = %s", (team_id, email.lower())).rowcount:
             raise HTTPException(404, "They aren't in this team.")
         if not conn.execute("select 1 from members where email = %s", (email.lower(),)).fetchone():
-            conn.execute("delete from sessions where email = %s", (email.lower(),))  # in no team any more: signed out
+            for table in ("sessions", "password_links"):  # in no team any more: signed out, and their link stops working
+                conn.execute(f"delete from {table} where email = %s", (email.lower(),))
         return people_of(conn, team_id)
 
     @app.get("/api/console")
@@ -537,6 +621,8 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
             """
             select companies.id, companies.name,
                 (select string_agg(name, ', ') from users where company_id = companies.id and owner) as owner,
+                (select min(email) from users where company_id = companies.id and owner) as owner_email,
+                coalesce((select bool_and(password_hash is not null) from users where company_id = companies.id and owner), false) as owner_ready,
                 (select count(*) from users where company_id = companies.id) as people,
                 (select count(*) from teams where company_id = companies.id) as teams,
                 (select count(*) from reports join teams on teams.id = team_id where teams.company_id = companies.id) as reports,
@@ -550,7 +636,7 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
     @app.post("/api/companies")
     def add_company(body: NewCompanyIn, user=Depends(signed_in), conn: psycopg.Connection = Database):
         """
-        A new company with its owner, added by a ZeeNote admin. The owner signs in with the shared password of v1.
+        A new company with its owner, added by a ZeeNote admin. The admin then makes the owner's link to set a password.
         """
         if not user["admin"]:
             raise HTTPException(403, "Only ZeeNote admins can add a company.")
@@ -558,10 +644,10 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
         if conn.execute("select 1 from companies where lower(name) = lower(%s)", (body.name,)).fetchone():
             raise HTTPException(422, name_taken)
         taken_by = conn.execute("select * from users where email = %s", (body.owner_email,)).fetchone()
-        if taken_by and (taken_by["owner"] or taken_by["admin"] or taken_by["signed_in_at"]):
+        if taken_by and (taken_by["owner"] or taken_by["admin"] or taken_by["signed_in_at"] or taken_by["password_hash"]):
             raise HTTPException(422, email_taken)
         if taken_by:  # added to a team by another company's owner, but never signed in: the address goes to its real owner
-            for table in ("members", "settings", "sessions", "users"):
+            for table in ("members", "settings", "sessions", "password_links", "users"):
                 conn.execute(f"delete from {table} where email = %s", (body.owner_email,))
         with unique(name_taken):
             company_id = conn.execute("insert into companies (name) values (%s) returning id", (body.name,)).fetchone()["id"]

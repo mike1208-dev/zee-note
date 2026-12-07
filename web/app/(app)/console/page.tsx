@@ -6,8 +6,10 @@ import { Icon } from "@/components/Icon";
 import { PageHead } from "@/components/Shell";
 import { Spinner } from "@/components/Spinner";
 import { ToastMessage, useToast } from "@/components/Toast";
+import { LinkBox, makeLink, type MadeLink } from "@/components/LinkBox";
 
-type Company = { id: number; name: string; owner: string; people: number; teams: number; reports: number; reports_today: number };
+// owner_ready: the owner has set a password, so a new link is for a forgotten one
+type Company = { id: number; name: string; owner: string; owner_email: string | null; owner_ready: boolean; people: number; teams: number; reports: number; reports_today: number };
 type NewCompany = { name: string; owner_name: string; owner_email: string };
 const EMPTY: NewCompany = { name: "", owner_name: "", owner_email: "" };
 
@@ -21,6 +23,7 @@ export default function ConsolePage() {
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState("");
   const [toast, setToast] = useToast(4000);
+  const [link, setLink] = useState<MadeLink | null>(null);
 
   // throws when it fails, so adding a company only says it's done once the list shows it
   async function load() {
@@ -37,6 +40,7 @@ export default function ConsolePage() {
     setProblems({});
     setFormError("");
     let created: { name: string };
+    const owner = { email: form.owner_email.trim().toLowerCase(), name: form.owner_name.trim() };
     try {
       created = await api<{ name: string }>("/companies", { body: form });
     } catch (e) {
@@ -54,7 +58,8 @@ export default function ConsolePage() {
     setBusy(false);
     try {
       await load();
-      setToast({ text: `${created.name} is added. Its owner signs in with the shared password.` });
+      setLink(await makeLink(owner.email, owner.name).catch(() => null)); // the owner's link at once, to send them
+      setToast({ text: `${created.name} is added. Send ${owner.name} the link to set their password.` });
     } catch (e) {
       setError(`${created.name} is added, but the list couldn't be loaded again: ${(e as Error).message}`);
     }
@@ -69,6 +74,14 @@ export default function ConsolePage() {
       {problems[key] && <span id={`new-${key}-problem`} className="field-problem">{problems[key]}</span>}
     </label>
   );
+
+  async function ownerLink(company: Company) {
+    try {
+      setLink(await makeLink(company.owner_email!, company.owner));
+    } catch (e) {
+      setToast({ text: (e as Error).message, bad: true });
+    }
+  }
 
   const total = (key: keyof Company) => (companies ?? []).reduce((sum, company) => sum + Number(company[key]), 0);
   return (
@@ -88,7 +101,7 @@ export default function ConsolePage() {
             <div className="card-head">
               <div>
                 <h2>Add a company</h2>
-                <p className="soft small">The owner signs in with their email and the shared password, then adds teams and people in Settings.</p>
+                <p className="soft small">You get a link for the owner to set their password. They then add teams and people in Settings.</p>
               </div>
             </div>
             <div className="card-body">
@@ -107,6 +120,7 @@ export default function ConsolePage() {
             </div>
           </form>
         )}
+        {link && <LinkBox link={link} onClose={() => setLink(null)} />}
         {companies && (
           <>
             <div className="cols4">
@@ -120,7 +134,7 @@ export default function ConsolePage() {
             <div className="card flush scroll">
               <table className="companies">
                 <thead>
-                  <tr><th>Company</th><th>Owner</th><th>People</th><th>Teams</th><th>Reports</th><th>Today</th></tr>
+                  <tr><th>Company</th><th>Owner</th><th>People</th><th>Teams</th><th>Reports</th><th>Today</th><th><span className="sr-only">Owner&apos;s link</span></th></tr>
                 </thead>
                 <tbody>
                   {companies.map((company) => (
@@ -136,6 +150,14 @@ export default function ConsolePage() {
                       <td>{company.teams}</td>
                       <td>{company.reports}</td>
                       <td>{company.reports_today}</td>
+                      <td>
+                        {company.owner_email && (
+                          <button className="btn ghost sm" onClick={() => ownerLink(company)}
+                            title={company.owner_ready ? "A link for the owner to set a new password, for a forgotten one" : "A link for the owner to set their password"}>
+                            <Icon name="lock" size={13} /> {company.owner_ready ? "Reset link" : "Sign-in link"}
+                          </button>
+                        )}
+                      </td>
                     </tr>
                   ))}
                 </tbody>

@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { api, setToken } from "@/lib/api";
 import { Icon } from "@/components/Icon";
 
-// The first version has sample accounts only. Every one uses the same password
+// The sample accounts of a new database, listed on this computer only. Each person has a password of their own
 const ACCOUNTS = [
   ["dan@zeenote.ai", "Company Owner (Dan), ZeeSpires"],
   ["illia@zeenote.ai", "Team Manager (Illia), ZeeSpires: Cova, Commity and AI-Training teams"],
@@ -13,7 +13,7 @@ const ACCOUNTS = [
   ["nora@northwind.ai", "Company Owner (Nora), Northwind"],
   ["admin@zeenote.ai", "ZeeNote Admin, every company"],
 ];
-// Where the password is set is shown only on this computer. Through a shared link, people get the password from you
+// How the sample accounts get a password is shown only on this computer
 const isLocal = () => typeof location !== "undefined" && ["localhost", "127.0.0.1"].includes(location.hostname);
 
 export default function Login() {
@@ -24,6 +24,7 @@ export default function Login() {
   const [busy, setBusy] = useState(false);
   const [local, setLocal] = useState(false);
   const [shown, setShown] = useState(false);
+  const [forgot, setForgot] = useState(false);
   const [problems, setProblems] = useState<{ email?: string; password?: string }>({});
   useEffect(() => setLocal(isLocal()), []);
 
@@ -88,22 +89,29 @@ export default function Login() {
           <button className="btn main" disabled={busy}>
             {busy ? "Signing in…" : "Sign in"}
           </button>
+          {/* ZeeNote sends no email: the owner makes a one-time link in Settings, and ZeeNote's admin makes the owners' ones */}
+          <button type="button" className="link small" style={{ alignSelf: "center" }} onClick={() => setForgot(!forgot)} aria-expanded={forgot}>
+            Forgot your password, or new here?
+          </button>
+          {forgot && (
+            <p className="soft small" role="status">
+              Ask your company&apos;s owner for a link to set your password. It works once, for a day (a week for someone new). An owner asks ZeeNote.
+            </p>
+          )}
         </form>
-        <div className="card stack small">
-          <p>
-            <b>Sample accounts</b> ·{" "}
-            {local ? (
-              <>the password is <code>ZEENOTE_PASSWORD</code> in <code>.env</code>. The admin&apos;s is <code>ZEENOTE_ADMIN_PASSWORD</code></>
-            ) : (
-              <>ask the person who shared this link for the password</>
-            )}
-          </p>
-          {ACCOUNTS.filter(([address]) => local || !address.startsWith("admin@")).map(([address, role]) => (
-            <button key={address} className="link" style={{ textAlign: "left" }} onClick={() => { setEmail(address); setProblems({ ...problems, email: undefined }); }}>
-              {address} <span className="soft">· {role}</span>
-            </button>
-          ))}
-        </div>
+        {local && (
+          <div className="card stack small">
+            <p>
+              <b>Sample accounts</b> · set one&apos;s password with <code>python -m api.passwords &lt;email&gt;</code>, or from a link that the owner
+              makes. The admin&apos;s is <code>ZEENOTE_ADMIN_PASSWORD</code> in <code>.env</code>
+            </p>
+            {ACCOUNTS.map(([address, role]) => (
+              <button key={address} className="link" style={{ textAlign: "left" }} onClick={() => { setEmail(address); setProblems({ ...problems, email: undefined }); }}>
+                {address} <span className="soft">· {role}</span>
+              </button>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );

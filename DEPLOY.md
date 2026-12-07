@@ -14,16 +14,18 @@ browser ──► Cloudflare Pages (web/out: the pages)
    pooler** with the database password: the direct address needs IPv6, and the transaction pooler doesn't keep
    prepared statements. The API makes the tables when it first starts.
 2. **API:** Render → **New → Blueprint** → this repository. `render.yaml` sets a web service in Singapore that runs
-   `main`. Fill in the secrets Render asks for: `DATABASE_URL` (step 1), `ZEENOTE_PASSWORD`, `ZEENOTE_ADMIN_PASSWORD`,
-   `GROQ_API_KEY`, and `ZEENOTE_WEB_ORIGINS` (step 3). `https://<service>.onrender.com/api/health` answers
+   `main`. Fill in the secrets Render asks for: `DATABASE_URL` (step 1), `ZEENOTE_ADMIN_PASSWORD`, `GROQ_API_KEY`, and
+   `ZEENOTE_WEB_ORIGINS` (step 3). `https://<service>.onrender.com/api/health` answers
    `{"ok": true}` when it reaches the database.
 3. **Web app:** Cloudflare → **Workers & Pages → Create → Pages → Connect to Git** → this repository:
    - Framework preset: **None**. Build command: `npm run build`. Build output: `out`. Root directory: `web`.
    - Variable: `NEXT_PUBLIC_API_URL=https://<service>.onrender.com`, the API of step 2.
    - Production branch: `main`. Each other branch and pull request gets a preview address of its own.
 4. **Let the web app call the API:** on Render, set `ZEENOTE_WEB_ORIGINS` to the Pages addresses, such as
-   `https://zeenote.pages.dev,https://*.zeenote.pages.dev` (the second for the previews), and save. Then sign in on the
-   Pages address.
+   `https://zeenote.pages.dev,https://*.zeenote.pages.dev` (the second for the previews), and save.
+5. **First sign-in:** sign in on the Pages address as the admin, with `ZEENOTE_ADMIN_PASSWORD`. In the Overview, make
+   each owner's **Sign-in link** and send it; each owner then makes their people's links in **Settings → Teams and
+   people**. Nobody else has a password until they use their link.
 
 ## Try it on this computer
 
@@ -33,11 +35,11 @@ says otherwise).
 
 ## Limits to know
 
-- **One password for everyone.** v1 has no real accounts: every person, in every company, signs in with the same
-  `ZEENOTE_PASSWORD`, so anyone who has it can sign in as anyone. Use it only with made-up data, never real reports, until
-  each person has a password of their own. Share the link only with people you trust, send the password privately, and
-  change it after a trial. Never share the admin's password. A sign-in lasts two weeks, and ten wrong passwords for one
-  email from one place make it wait 15 minutes.
+- **Passwords.** Each person has their own, kept only as an argon2 hash, and set from a one-time link: a week for
+  someone new, a day for a forgotten one. ZeeNote sends no email, so the owner (or the admin, for an owner) sends the
+  link, privately. Never share the admin's password. A sign-in lasts two weeks, and ten wrong passwords for one email
+  from one place make it wait 15 minutes, kept in the database, so a deploy doesn't reset it.
+- **After moving from the shared password:** delete `ZEENOTE_PASSWORD` from Render's Environment. It opens nothing now.
 - The sign-in limit finds each visitor's own address behind Render's proxy: `ZEENOTE_PROXIES` is the number of proxies
   in front of the API (1 on Render, empty on this computer). Too high a number lets visitors write their own address.
 - Only the addresses in `ZEENOTE_WEB_ORIGINS` may call the API from a browser. A new address of the web app, such as a

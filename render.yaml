@@ -8,7 +8,7 @@ services:
     plan: starter # always on; the free plan sleeps after 15 minutes and has too little memory for the local model
     branch: main
     autoDeployTrigger: checksPass # only a push whose CI checks passed is deployed
-    numInstances: 1 # the sign-in limit is kept in the API's memory
+    numInstances: 1
     buildCommand: pip install -r requirements.txt
     startCommand: uvicorn api.main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /api/health
@@ -20,8 +20,6 @@ services:
       - key: ZEENOTE_WEB_ORIGINS # the web app's addresses, e.g. https://zeenote.pages.dev,https://*.zeenote.pages.dev
         sync: false
       - key: DATABASE_URL # Supabase -> Connect -> Session pooler, with the database password
-        sync: false
-      - key: ZEENOTE_PASSWORD
         sync: false
       - key: ZEENOTE_ADMIN_PASSWORD
         sync: false

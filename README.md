@@ -80,10 +80,9 @@ cd web
 npm install
 ```
 
-In `.env`, put a Groq key after `GROQ_API_KEY=` (free key: https://console.groq.com/keys), a password of your own of 10
-characters or more after `ZEENOTE_PASSWORD=`, without common words such as `password` or `123456` (the API doesn't
-start without one), and a different one for the ZeeNote admin
-after `ZEENOTE_ADMIN_PASSWORD=`. **Never commit `.env` or share a key.**
+In `.env`, put a Groq key after `GROQ_API_KEY=` (free key: https://console.groq.com/keys), and a password of your own
+for the ZeeNote admin after `ZEENOTE_ADMIN_PASSWORD=`: 10 characters or more, without common words such as `password` or
+`123456` (the API doesn't start without one). **Never commit `.env` or share a key.**
 
 Make an empty database (`psql` asks for the password you chose when installing PostgreSQL):
 
@@ -112,8 +111,17 @@ cd web
 npm run dev
 ```
 
-Open http://localhost:3000 and sign in with a sample account. Every account uses the `ZEENOTE_PASSWORD` from `.env`,
-except the ZeeNote admin, who signs in only with `ZEENOTE_ADMIN_PASSWORD`.
+Each person has a password of their own, kept only as an argon2 hash. The sample people have none yet: give one a
+password with
+
+```cmd
+.venv\Scripts\python -m api.passwords dan@zeenote.ai
+```
+
+or the way a real company does it: the admin (with `ZEENOTE_ADMIN_PASSWORD`) makes the owner's one-time link in the
+Overview, and the owner makes their people's links in **Settings → Teams and people**. A link works once: a week for
+someone new, a day for a forgotten password. ZeeNote sends no email, so the owner sends the link. Then open
+http://localhost:3000 and sign in.
 
 | Account | Role | Can do |
 | --- | --- | --- |

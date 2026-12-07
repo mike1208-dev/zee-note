@@ -41,11 +41,12 @@ def drop_schema(name: str) -> None:
 IMPORT_SCHEMA = new_schema()
 os.environ["DATABASE_URL"] = make_conninfo(TEST_URL, options=f"-c search_path={IMPORT_SCHEMA}")
 
-from api import db, main  # noqa: E402
+from api import db, main, passwords  # noqa: E402
 from checker import llm_checks, local_model  # noqa: E402
 from checker.writer import Draft, Task  # noqa: E402
 
 DAY = date.today().isoformat()  # a report must be within a year of today
+PASSWORD = "each-persons-own-test"  # the sample people's, set in the database as if from their links
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -67,17 +68,27 @@ def database():
 
 @pytest.fixture
 def client(database, monkeypatch):
-    monkeypatch.setattr(db, "FAKE_PASSWORD", "shared-test-password")  # as with ZEENOTE_PASSWORD in .env
     monkeypatch.setattr(db, "ADMIN_PASSWORD", "admin-only-secret")  # as with ZEENOTE_ADMIN_PASSWORD in .env
     app = main.create_app(database)
+    with db.connect(database) as conn:
+        conn.execute("update users set password_hash = %s where not admin", (passwords.hashed(PASSWORD),))
     yield TestClient(app)
     app.state.pool.close()
 
 
 def sign_in(client, who: str) -> dict:
     email = dict(db.USERS)[who.capitalize()][0] if who.capitalize() in db.USERS else f"{who}@zeenote.ai"
-    password = db.ADMIN_PASSWORD if who == "admin" else db.FAKE_PASSWORD
+    password = db.ADMIN_PASSWORD if who == "admin" else PASSWORD
     token = client.post("/api/login", json={"email": email, "password": password}).json()["token"]
+    return {"Authorization": f"Bearer {token}"}
+
+
+def from_link(client, maker: dict, email: str, password: str = "a-new-own-secret") -> dict:
+    """
+    Signs someone in the way a new person does: the owner (or admin) makes their link, and they set a password with it.
+    """
+    link = client.post("/api/links", headers=maker, json={"email": email}).json()
+    token = client.post("/api/password", json={"token": link["token"], "password": password}).json()["token"]
     return {"Authorization": f"Bearer {token}"}
 
 
@@ -190,7 +201,7 @@ def test_teams_of_each_role(client):
     assert owner["owner"] and [team["role"] for team in owner["teams"]] == ["Owner"] * 4
     illia = client.get("/api/me", headers=sign_in(client, "illia")).json()
     assert [(team["name"], team["role"]) for team in illia["teams"]] == [("Cova Team", "Manager"), ("Commity Team", "Manager"), ("AI-Training Team", "Manager")]
-    token = client.post("/api/login", json={"email": " Mike@ZeeNote.ai", "password": db.FAKE_PASSWORD}).json()["token"]  # not case sensitive
+    token = client.post("/api/login", json={"email": " Mike@ZeeNote.ai", "password": PASSWORD}).json()["token"]  # not case sensitive
     mike = client.get("/api/me", headers={"Authorization": f"Bearer {token}"}).json()
     assert [(team["name"], team["role"]) for team in mike["teams"]] == [("Cova Team", "Member"), ("AI-Training Team", "Member")]
 
@@ -417,8 +428,7 @@ def test_the_admin_adds_a_company(client):
     assert client.post("/api/companies", headers=admin, json=new).status_code == 422  # the same name
     assert client.post("/api/companies", headers=admin, json={**new, "name": "Other", "owner_email": "dan@zeenote.ai"}).status_code == 422
     assert client.post("/api/companies", headers=admin, json={**new, "name": "Other", "owner_email": "carla"}).status_code == 422
-    carla = client.post("/api/login", json={"email": "carla@contoso.ai", "password": db.FAKE_PASSWORD}).json()["token"]
-    me = client.get("/api/me", headers={"Authorization": f"Bearer {carla}"}).json()
+    me = client.get("/api/me", headers=from_link(client, admin, "carla@contoso.ai")).json()
     assert me["owner"] and me["company"] == "Contoso" and me["teams"] == []
     companies = client.get("/api/console", headers=admin).json()["companies"]
     assert [(row["name"], row["owner"], row["people"], row["teams"]) for row in companies] == [
@@ -428,15 +438,15 @@ def test_the_admin_adds_a_company(client):
 def test_the_owner_sets_up_teams_and_people(client):
     admin = sign_in(client, "admin")
     client.post("/api/companies", headers=admin, json={"name": "Contoso", "owner_name": "Carla", "owner_email": "carla@contoso.ai"})
-    carla = {"Authorization": "Bearer " + client.post("/api/login", json={"email": "carla@contoso.ai", "password": db.FAKE_PASSWORD}).json()["token"]}
+    carla = from_link(client, admin, "carla@contoso.ai")
     team = client.post("/api/teams", headers=carla, json={"name": " Web  Team "}).json()
     assert team["name"] == "Web Team" and client.post("/api/teams", headers=carla, json={"name": "web team"}).status_code == 422  # the same name
     assert client.post("/api/teams", headers=sign_in(client, "illia"), json={"name": "Mine"}).status_code == 403  # owners only
     people = client.put(f"/api/teams/{team['id']}/people", headers=carla, json={"name": "Raj", "email": "Raj@Contoso.ai", "role": "Manager"}).json()
-    assert people == [{"email": "raj@contoso.ai", "name": "Raj", "role": "Manager"}]
+    assert people == [{"email": "raj@contoso.ai", "name": "Raj", "role": "Manager", "has_password": False}]
     for email in ("mike@zeenote.ai", "admin@zeenote.ai", "carla@contoso.ai"):  # another company's, ZeeNote's own, the owner
         assert client.put(f"/api/teams/{team['id']}/people", headers=carla, json={"name": "X", "email": email}).status_code == 422
-    raj = {"Authorization": "Bearer " + client.post("/api/login", json={"email": "raj@contoso.ai", "password": db.FAKE_PASSWORD}).json()["token"]}
+    raj = from_link(client, carla, "raj@contoso.ai")
     assert client.get("/api/me", headers=raj).json()["teams"] == [{"id": team["id"], "name": "Web Team", "role": "Manager"}]
     cova = team_id(client, sign_in(client, "dan"), "Cova Team")
     assert client.get(f"/api/teams/{cova}/people", headers=carla).status_code == 404  # another company's team
@@ -467,7 +477,7 @@ def test_real_companies_stay_when_the_api_starts_again(database):
     db.setup(database)
     with db.connect(database) as conn:
         assert conn.execute("select count(*) as found from companies where name = 'Contoso'").fetchone()["found"] == 1
-        assert [row["version"] for row in conn.execute("select version from schema_migrations")] == [1]  # each migration once
+        assert [row["version"] for row in conn.execute("select version from schema_migrations")] == [1, 2]  # each migration once
 
 
 def test_a_name_taken_at_the_same_moment_is_the_same_message():
@@ -478,14 +488,73 @@ def test_a_name_taken_at_the_same_moment_is_the_same_message():
     assert (caught.value.status_code, caught.value.detail) == (422, "Another company already has this name.")
 
 
-def test_the_admin_needs_a_password_of_their_own(client, monkeypatch):
-    # the password every company's people share never opens the admin
-    assert client.post("/api/login", json={"email": "admin@zeenote.ai", "password": db.FAKE_PASSWORD}).status_code == 401
-    for unsafe in ("", db.FAKE_PASSWORD):  # not set, or the same as everyone's
-        monkeypatch.setattr(db, "ADMIN_PASSWORD", unsafe)
-        response = client.post("/api/login", json={"email": "admin@zeenote.ai", "password": unsafe})
-        assert response.status_code == 401 and "ZEENOTE_ADMIN_PASSWORD" in response.json()["detail"]
-    assert client.post("/api/login", json={"email": "mike@zeenote.ai", "password": db.FAKE_PASSWORD}).status_code == 200
+def test_each_person_signs_in_with_their_own_password(client):
+    assert client.post("/api/login", json={"email": "admin@zeenote.ai", "password": PASSWORD}).status_code == 401  # not a person's
+    assert client.post("/api/login", json={"email": "mike@zeenote.ai", "password": db.ADMIN_PASSWORD}).status_code == 401  # not the admin's
+    with db.connect(client.app.state.database_url) as conn:
+        conn.execute("update users set password_hash = %s where email = 'lina@zeenote.ai'", (passwords.hashed("linas-own-secret"),))
+        stored = conn.execute("select password_hash from users where email = 'lina@zeenote.ai'").fetchone()["password_hash"]
+    assert stored.startswith("$argon2") and "linas-own-secret" not in stored  # only the hash
+    assert client.post("/api/login", json={"email": "lina@zeenote.ai", "password": PASSWORD}).status_code == 401
+    assert client.post("/api/login", json={"email": "lina@zeenote.ai", "password": "linas-own-secret"}).status_code == 200
+
+
+def test_someone_new_has_no_password_until_they_use_their_link(client):
+    dan = sign_in(client, "dan")
+    cova = team_id(client, dan, "Cova Team")
+    people = client.put(f"/api/teams/{cova}/people", headers=dan, json={"name": "Sara", "email": "sara@zeenote.ai"}).json()
+    assert {person["email"]: person["has_password"] for person in people}["sara@zeenote.ai"] is False
+    for guess in ("", PASSWORD):
+        assert client.post("/api/login", json={"email": "sara@zeenote.ai", "password": guess}).status_code in (401, 422)
+    link = client.post("/api/links", headers=dan, json={"email": "Sara@zeenote.ai"}).json()
+    assert link["new"] and len(link["token"]) > 30
+    assert client.post("/api/links/check", json={"token": link["token"]}).json() == {"email": "sara@zeenote.ai", "name": "Sara", "new": True}
+    weak = client.post("/api/password", json={"token": link["token"], "password": "password123"})
+    assert weak.status_code == 422 and "common words" in weak.json()["detail"][0]["msg"]
+    sara = client.post("/api/password", json={"token": link["token"], "password": "saras-own-secret"})
+    assert client.get("/api/me", headers={"Authorization": f"Bearer {sara.json()['token']}"}).json()["name"] == "Sara"  # signed in at once
+    again = client.post("/api/password", json={"token": link["token"], "password": "someone-elses-key"})
+    assert again.status_code == 404 and "run out" in again.json()["detail"]  # a link works once
+    assert client.post("/api/links/check", json={"token": link["token"]}).status_code == 404
+    assert client.post("/api/login", json={"email": "sara@zeenote.ai", "password": "saras-own-secret"}).status_code == 200
+    with db.connect(client.app.state.database_url) as conn:  # only a hash of the link is kept
+        assert conn.execute("select count(*) as found from password_links where token_hash = %s", (link["token"],)).fetchone()["found"] == 0
+
+
+def test_a_forgotten_password_is_reset_from_a_link_that_runs_out(client):
+    dan, mike = sign_in(client, "dan"), sign_in(client, "mike")
+    first = client.post("/api/links", headers=dan, json={"email": "mike@zeenote.ai"}).json()
+    newest = client.post("/api/links", headers=dan, json={"email": "mike@zeenote.ai"}).json()
+    assert not newest["new"]
+    assert client.post("/api/links/check", json={"token": first["token"]}).status_code == 404  # only the newest link works
+    assert client.post("/api/login", json={"email": "mike@zeenote.ai", "password": PASSWORD}).status_code == 200  # until it's used
+    with db.connect(client.app.state.database_url) as conn:
+        conn.execute("update password_links set expires_at = now() - interval '1 minute'")
+    assert client.post("/api/password", json={"token": newest["token"], "password": "mikes-new-secret"}).status_code == 404
+    from_link(client, dan, "mike@zeenote.ai", "mikes-new-secret")
+    assert client.get("/api/me", headers=mike).status_code == 401  # signed out everywhere else
+    assert client.post("/api/login", json={"email": "mike@zeenote.ai", "password": PASSWORD}).status_code == 401
+    assert client.post("/api/login", json={"email": "mike@zeenote.ai", "password": "mikes-new-secret"}).status_code == 200
+
+
+def test_who_makes_whose_link(client):
+    dan, illia, nora, admin = (sign_in(client, who) for who in ("dan", "illia", "nora", "admin"))
+    assert client.post("/api/links", headers=illia, json={"email": "mike@zeenote.ai"}).status_code == 403  # a manager isn't the owner
+    for email in ("paul@northwind.ai", "dan@zeenote.ai", "admin@zeenote.ai", "nobody@zeenote.ai"):  # another company's, the owner, staff
+        assert client.post("/api/links", headers=dan, json={"email": email}).status_code == 404
+    assert client.post("/api/links", headers=nora, json={"email": "mike@zeenote.ai"}).status_code == 404
+    assert client.post("/api/links", headers=admin, json={"email": "mike@zeenote.ai"}).status_code == 404  # the admin: owners only
+    assert client.post("/api/links", headers=admin, json={"email": "dan@zeenote.ai"}).status_code == 200
+    owners = {row["name"]: (row["owner_email"], row["owner_ready"]) for row in client.get("/api/console", headers=admin).json()["companies"]}
+    assert owners["ZeeSpires"] == ("dan@zeenote.ai", True)
+
+
+def test_a_person_taken_out_of_every_team_cant_use_their_link(client):
+    dan = sign_in(client, "dan")
+    support = team_id(client, dan, "Support Team")
+    link = client.post("/api/links", headers=dan, json={"email": "leo@zeenote.ai"}).json()
+    client.delete(f"/api/teams/{support}/people/leo@zeenote.ai", headers=dan)
+    assert client.post("/api/password", json={"token": link["token"], "password": "leos-own-secret"}).status_code == 404
 
 
 def test_new_rules_get_short_different_ids(client):
@@ -509,11 +578,21 @@ def test_the_report_says_its_day_and_settings_are_kept(client, no_ai):
 def test_many_wrong_passwords_wait(client):
     for _ in range(main.MOST_TRIES):
         assert client.post("/api/login", json={"email": "mike@zeenote.ai", "password": "guess"}).status_code == 401
-    assert client.post("/api/login", json={"email": "mike@zeenote.ai", "password": db.FAKE_PASSWORD}).status_code == 429
-    assert client.post("/api/login", json={"email": "dan@zeenote.ai", "password": db.FAKE_PASSWORD}).status_code == 200  # others aren't held
+    assert client.post("/api/login", json={"email": "mike@zeenote.ai", "password": PASSWORD}).status_code == 429
+    assert client.post("/api/login", json={"email": "dan@zeenote.ai", "password": PASSWORD}).status_code == 200  # others aren't held
     # with no proxy in front, a made-up header doesn't start the count again
-    other = client.post("/api/login", json={"email": "mike@zeenote.ai", "password": db.FAKE_PASSWORD}, headers={"x-forwarded-for": "203.0.113.7"})
+    other = client.post("/api/login", json={"email": "mike@zeenote.ai", "password": PASSWORD}, headers={"x-forwarded-for": "203.0.113.7"})
     assert other.status_code == 429
+
+
+def test_the_sign_in_limit_survives_a_restart(client, database):
+    for _ in range(main.MOST_TRIES):
+        client.post("/api/login", json={"email": "mike@zeenote.ai", "password": "guess"})
+    again = main.create_app(database)  # as after a deploy on Render
+    try:
+        assert TestClient(again).post("/api/login", json={"email": "mike@zeenote.ai", "password": PASSWORD}).status_code == 429
+    finally:
+        again.state.pool.close()
 
 
 def test_behind_a_proxy_someone_guessing_elsewhere_doesnt_keep_a_person_out(client, monkeypatch):
@@ -521,12 +600,12 @@ def test_behind_a_proxy_someone_guessing_elsewhere_doesnt_keep_a_person_out(clie
     guesser = {"x-forwarded-for": "198.51.100.9"}
     for _ in range(main.MOST_TRIES):
         client.post("/api/login", json={"email": "mike@zeenote.ai", "password": "guess"}, headers=guesser)
-    assert client.post("/api/login", json={"email": "mike@zeenote.ai", "password": db.FAKE_PASSWORD}, headers=guesser).status_code == 429
+    assert client.post("/api/login", json={"email": "mike@zeenote.ai", "password": PASSWORD}, headers=guesser).status_code == 429
     # writing Mike's address in front of their own doesn't help them: the proxy's one at the end counts
     pretending = {"x-forwarded-for": "203.0.113.7, 198.51.100.9"}
-    assert client.post("/api/login", json={"email": "mike@zeenote.ai", "password": db.FAKE_PASSWORD}, headers=pretending).status_code == 429
+    assert client.post("/api/login", json={"email": "mike@zeenote.ai", "password": PASSWORD}, headers=pretending).status_code == 429
     mike = {"x-forwarded-for": "203.0.113.7"}
-    assert client.post("/api/login", json={"email": "mike@zeenote.ai", "password": db.FAKE_PASSWORD}, headers=mike).status_code == 200
+    assert client.post("/api/login", json={"email": "mike@zeenote.ai", "password": PASSWORD}, headers=mike).status_code == 200
 
 
 def test_the_visitor_is_found_behind_each_trusted_proxy(monkeypatch):
@@ -543,15 +622,15 @@ def test_wrong_passwords_at_the_same_time_all_count(client):
 
     with ThreadPoolExecutor(8) as pool:
         list(pool.map(lambda _: client.post("/api/login", json={"email": "mike@zeenote.ai", "password": "guess"}), range(main.MOST_TRIES)))
-    assert client.post("/api/login", json={"email": "mike@zeenote.ai", "password": db.FAKE_PASSWORD}).status_code == 429
+    assert client.post("/api/login", json={"email": "mike@zeenote.ai", "password": PASSWORD}).status_code == 429
 
 
 @pytest.mark.parametrize("password", ["", "zeenote", "short", "passwordpassword", "zeenote-zeenote"])
-def test_the_api_doesnt_start_without_a_password_of_its_own(database, monkeypatch, password):
-    monkeypatch.setattr(db, "FAKE_PASSWORD", password)
+def test_the_api_doesnt_start_without_an_admin_password_of_its_own(database, monkeypatch, password):
+    monkeypatch.setattr(db, "ADMIN_PASSWORD", password)
     app = main.create_app(database)
     try:
-        with pytest.raises(RuntimeError, match="ZEENOTE_PASSWORD"):
+        with pytest.raises(RuntimeError, match="ZEENOTE_ADMIN_PASSWORD"):
             with TestClient(app):
                 pass
     finally:
@@ -601,8 +680,7 @@ def test_an_email_never_used_goes_to_its_real_owner(client):
     client.put(f"/api/teams/{cova}/people", headers=dan, json={"name": "Ceo", "email": "ceo@bigcorp.ai"})
     new = {"name": "BigCorp", "owner_name": "Ceo", "owner_email": "ceo@bigcorp.ai"}
     assert client.post("/api/companies", headers=admin, json=new).status_code == 200
-    me = client.post("/api/login", json={"email": "ceo@bigcorp.ai", "password": db.FAKE_PASSWORD}).json()["token"]
-    assert client.get("/api/me", headers={"Authorization": f"Bearer {me}"}).json()["company"] == "BigCorp"
+    assert client.get("/api/me", headers=from_link(client, admin, "ceo@bigcorp.ai")).json()["company"] == "BigCorp"
     assert "ceo@bigcorp.ai" not in [person["email"] for person in client.get(f"/api/teams/{cova}/people", headers=dan).json()]
 
 
@@ -610,7 +688,7 @@ def test_an_email_someone_signed_in_with_stays_theirs(client):
     dan, admin = sign_in(client, "dan"), sign_in(client, "admin")
     cova = team_id(client, dan, "Cova Team")
     client.put(f"/api/teams/{cova}/people", headers=dan, json={"name": "Paul", "email": "paul@x.ai", "role": "Manager"})
-    client.post("/api/login", json={"email": "paul@x.ai", "password": db.FAKE_PASSWORD})  # Paul uses ZeeNote, without a report yet
+    from_link(client, dan, "paul@x.ai")  # Paul uses ZeeNote, without a report yet
     new = {"name": "Other Co", "owner_name": "Paul", "owner_email": "paul@x.ai"}
     assert client.post("/api/companies", headers=admin, json=new).status_code == 422
     assert "paul@x.ai" in [person["email"] for person in client.get(f"/api/teams/{cova}/people", headers=dan).json()]

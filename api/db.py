@@ -13,16 +13,14 @@ from psycopg.conninfo import make_conninfo
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from api import passwords
 from checker.styles import load_styles
 from checker.writer import GREETING, Layout
 
 DATABASE_URL = os.getenv("DATABASE_URL") or ""
 MIGRATIONS = Path(__file__).resolve().parent / "migrations"
-# The first version has no real sign-in: every account uses this password, from .env. There is no default, because the
-# README lists the sample emails: the API doesn't start without one (see password_problem)
-FAKE_PASSWORD = os.getenv("ZEENOTE_PASSWORD") or ""
-SHORTEST_PASSWORD = 10
-# The ZeeNote admin sees every company, so not with the password every company's people share: with this one only
+# Each person has a password of their own (api/passwords.py), set from a one-time link. The ZeeNote admin's is this one
+# from .env or the host, so a new database has a way in: the admin gives the first owner their link
 ADMIN_PASSWORD = os.getenv("ZEENOTE_ADMIN_PASSWORD") or ""
 
 # name: (email, owner, admin, company). In ZeeSpires, Illia manages three teams and Mike works in two of them; the Support
@@ -55,11 +53,10 @@ COMPANIES = {
 
 def password_problem() -> str:
     """
-    Why the API mustn't start with this password, or "" when it may.
+    Why the API mustn't start with this admin password, or "" when it may.
     """
-    # long but guessable ones too, such as "passwordpassword" or "zeenote-zeenote"
-    if len(FAKE_PASSWORD) < SHORTEST_PASSWORD or any(word in FAKE_PASSWORD.lower() for word in ("password", "zeenote", "changeme", "qwerty", "123456")):
-        return f"Set ZEENOTE_PASSWORD in .env to a password of your own, {SHORTEST_PASSWORD} characters or more and without common words such as password or 123456, before starting the API."
+    if found := passwords.problem(ADMIN_PASSWORD):
+        return f"Set ZEENOTE_ADMIN_PASSWORD in .env to a password of your own before starting the API. {found}"
     return ""
 
 
