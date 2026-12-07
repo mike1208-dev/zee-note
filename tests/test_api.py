@@ -91,7 +91,7 @@ def no_ai(monkeypatch):
     The AI's sorting of the notes, without calling Groq.
     """
 
-    def extract(notes, day: date, first_section: str):
+    def extract(notes, day: date, first_section: str, titles=None):
         return Draft(done=[Task("Fixed the login page", status="Merged")], plans=[Task("Write the tests")], no_blockers=True, notes=notes)
 
     monkeypatch.setattr(main, "extract", extract)
@@ -140,7 +140,7 @@ def test_the_ai_work_holds_no_database_connection(client, monkeypatch):
     monkeypatch.setattr(pool, "putconn", give_back)
     in_use = lambda: out[0]  # noqa: E731
 
-    def extract(notes, day: date, first_section: str):
+    def extract(notes, day: date, first_section: str, titles=None):
         taken.append(in_use())
         return Draft(done=[Task("Fixed the login page", status="Merged")], plans=[Task("Write the tests")], no_blockers=True, notes=notes)
 
@@ -631,3 +631,25 @@ def test_no_rules_on_isnt_all_passed_and_an_empty_greeting_gets_the_usual_one(cl
     body = {"team_id": cova, "notes": "fixed the login page", "day": DAY, "reviewer": "Illia", "greeting": "", "check_ai": False}
     result = client.post("/api/reports/write", headers=mike, json=body).json()
     assert result["summary"] == "No rules checked" and "Good morning" in result["text"]
+
+
+def test_failed_rules_are_hints_and_titles_reach_the_writer(client, monkeypatch):
+    seen = {}
+
+    def extract(notes, day: date, first_section: str, titles=None):
+        seen["titles"], seen["notes"] = titles, notes
+        return Draft(done=[Task("Fixed the login page", status="Merged")], plans=[Task("Write the tests")], no_blockers=True, notes=notes)
+
+    monkeypatch.setattr(main, "extract", extract)
+    mike = sign_in(client, "mike")
+    cova = team_id(client, mike, "Cova Team")
+    body = {"team_id": cova, "notes": "issue 96 done", "day": DAY, "reviewer": "Illia", "check_ai": False, "titles": {"issue-96": "Fix the login page"}}
+    assert client.post("/api/reports/write", headers=mike, json=body).status_code == 200
+    assert seen == {"titles": {"issue-96": "Fix the login page"}, "notes": "issue 96 done"}  # not mixed into the AI's notes
+    checked = client.post("/api/reports/check", headers=mike, json={"team_id": cova, "text": "- **Today**", "questions": ["Something else"], "check_ai": False}).json()
+    assert {ask["ask"]: ask["hint"] for ask in checked["asks"]}["Something else"] is False
+    assert any(ask["hint"] and ask["ask"].startswith("Has Yesterday") for ask in checked["asks"])  # a failed rule, nothing to answer
+    # rules that couldn't be checked didn't fail: marked apart, so the page doesn't list them as failed
+    monkeypatch.setattr(main, "points_to_check", lambda questions, results, edited: ["2 rules not checked. Turn on AI checks.", "Has Yesterday: add it"])
+    asks = client.post("/api/reports/check", headers=mike, json={"team_id": cova, "text": "- **Today**", "check_ai": False}).json()["asks"]
+    assert [(ask["hint"], ask["skipped"]) for ask in asks] == [(True, True), (True, False)]
