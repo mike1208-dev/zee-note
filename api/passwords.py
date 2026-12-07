@@ -5,6 +5,7 @@ computer or the first owner of a new database:
     python -m api.passwords dan@zeenote.ai
 """
 
+import functools
 import getpass
 import hashlib
 import sys
@@ -43,6 +44,14 @@ def matches(password_hash: str | None, password: str) -> bool:
         return False
 
 
+@functools.lru_cache(maxsize=1)
+def admin_hash(password: str) -> str:
+    """
+    The admin's password from the host, hashed once, so checking it takes as long as checking anyone else's.
+    """
+    return hashed(password)
+
+
 def token_hash(token: str) -> str:
     """
     What is kept of a link's secret. It's long and random, so a fast hash is enough, and it can be looked up.
@@ -65,7 +74,10 @@ def main(email: str) -> None:
     with db.connect() as conn:
         if not conn.execute("update users set password_hash = %s where email = %s and not admin", (hashed(password), email.strip().lower())).rowcount:
             sys.exit(f"No one with the email {email} uses ZeeNote. (The admin uses ZEENOTE_ADMIN_PASSWORD.)")
-        conn.execute("delete from sessions where email = %s", (email.strip().lower(),))
+        # as from a link: signed out everywhere, and an older link can't change it again
+        for table in ("sessions", "login_failures"):
+            conn.execute(f"delete from {table} where email = %s", (email.strip().lower(),))
+        conn.execute("delete from password_links where email = %s and used_at is null", (email.strip().lower(),))
     print(f"Done. {email} signs in with this password now.")
 
 

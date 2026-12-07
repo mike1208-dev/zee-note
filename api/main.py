@@ -439,25 +439,28 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
         Wrong passwords are counted in the database, by email and the address they come from, so a restart doesn't start
         the count again, and someone guessing elsewhere can't keep a person out. Only for people who exist, so made-up
         emails don't fill the table.
+
+        Each try is written down as a wrong one before the password is checked, and taken back if it's right: guesses
+        sent all at once each see the ones before them, so no more than MOST_TRIES get checked.
         """
         email = body.email.strip().lower()
         key = (email, client_address(request))
         with app.state.pool.connection() as conn:  # its own, so a wrong password is committed before the error is sent
-            tries = conn.execute(
-                "select count(*) as tries from login_failures where email = %s and address = %s and failed_at > now() - make_interval(secs => %s)", (*key, LOCK_SECONDS)
-            ).fetchone()["tries"]
-            if tries >= MOST_TRIES:
-                raise HTTPException(429, "Too many wrong passwords. Wait 15 minutes and try again.")
             user = conn.execute("select * from users where email = %s", (email,)).fetchone()
-            if user and user["admin"]:
-                right = secrets.compare_digest(body.password.encode(), db.ADMIN_PASSWORD.encode())
-            else:  # someone who hasn't set a password yet, or no one, takes as long as a wrong password
-                right = passwords.matches(user["password_hash"] if user else None, body.password)
-            if not right:
-                if user:
-                    conn.execute("delete from login_failures where failed_at <= now() - make_interval(secs => %s)", (LOCK_SECONDS,))  # the old ones
-                    conn.execute("insert into login_failures (email, address) values (%s, %s)", key)
+            if user:
+                conn.execute("delete from login_failures where failed_at <= now() - make_interval(secs => %s)", (LOCK_SECONDS,))  # the old ones
+                conn.execute("insert into login_failures (email, address) values (%s, %s)", key)
                 conn.commit()
+                tries = conn.execute(
+                    "select count(*) as tries from login_failures where email = %s and address = %s and failed_at > now() - make_interval(secs => %s)",
+                    (*key, LOCK_SECONDS),
+                ).fetchone()["tries"]
+                if tries > MOST_TRIES:  # this try's own row is counted too
+                    raise HTTPException(429, "Too many wrong passwords. Wait 15 minutes and try again.")
+            # the admin's password is checked against a hash as well, so every email takes as long as a wrong password,
+            # and the admin's can't be told apart by the time it takes. Someone with no password yet, or no one, too
+            right = passwords.matches(passwords.admin_hash(db.ADMIN_PASSWORD) if user and user["admin"] else user and user["password_hash"], body.password)
+            if not right:
                 raise HTTPException(401, "Wrong email or password.")
             conn.execute("delete from login_failures where email = %s and address = %s", key)
             return {"token": new_session(conn, email)}
@@ -477,6 +480,9 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
             allowed = person and person["company_id"] == user["company_id"] and not person["owner"] and not person["admin"]
         else:
             raise HTTPException(403, "Only the company's owner can make sign-in links.")
+        # someone the owner took out of every team is out of the company's sign-in too, until they're added again
+        if allowed and not user["admin"] and not conn.execute("select 1 from members where email = %s", (email,)).fetchone():
+            allowed = False
         if not allowed:
             raise HTTPException(404, "No owner of a company has this email." if user["admin"] else "No one in your company has this email.")
         token, hours = secrets.token_urlsafe(32), RESET_LINK_HOURS if person["password_hash"] else NEW_LINK_HOURS
@@ -606,8 +612,11 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
         if "\x00" in email or not conn.execute("delete from members where team_id = %s and email = %s", (team_id, email.lower())).rowcount:
             raise HTTPException(404, "They aren't in this team.")
         if not conn.execute("select 1 from members where email = %s", (email.lower(),)).fetchone():
-            for table in ("sessions", "password_links"):  # in no team any more: signed out, and their link stops working
+            # in no team any more: signed out, their link stops working, and their password with it. Added again, they
+            # set a new one from a new link
+            for table in ("sessions", "password_links", "login_failures"):
                 conn.execute(f"delete from {table} where email = %s", (email.lower(),))
+            conn.execute("update users set password_hash = null where email = %s and not owner and not admin", (email.lower(),))
         return people_of(conn, team_id)
 
     @app.get("/api/console")
@@ -620,15 +629,18 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
         rows = conn.execute(
             """
             select companies.id, companies.name,
-                (select string_agg(name, ', ') from users where company_id = companies.id and owner) as owner,
-                (select min(email) from users where company_id = companies.id and owner) as owner_email,
-                coalesce((select bool_and(password_hash is not null) from users where company_id = companies.id and owner), false) as owner_ready,
+                owners.name as owner, owners.email as owner_email, coalesce(owners.password_hash is not null, false) as owner_ready,
                 (select count(*) from users where company_id = companies.id) as people,
                 (select count(*) from teams where company_id = companies.id) as teams,
                 (select count(*) from reports join teams on teams.id = team_id where teams.company_id = companies.id) as reports,
                 (select count(*) from reports join teams on teams.id = team_id
                     where teams.company_id = companies.id and reports.created_at::date = current_date) as reports_today
-            from companies order by companies.id
+            from companies
+            -- a company has one owner (add_company makes it), so the name, the email and the link are all that one's
+            left join lateral (
+                select name, email, password_hash from users where company_id = companies.id and owner order by email limit 1
+            ) owners on true
+            order by companies.id
             """
         )
         return {"companies": [{**dict(row), "owner": row["owner"] or ""} for row in rows]}

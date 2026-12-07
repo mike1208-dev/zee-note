@@ -68,8 +68,13 @@ export function TeamsAndPeople({ onDone }: { onDone: (message: string) => void }
       setPerson(NOBODY);
       if (added && !added.has_password) {
         // someone new: their link at once, to send them
-        setLink(await makeLink(added.email, added.name).catch(() => null));
-        onDone(`${added.name} is in the ${team?.name} now. Send them the link below to set their password.${renamed}`);
+        const made = await makeLink(added.email, added.name).catch((e: Error) => e);
+        if (made instanceof Error) {
+          setError(`${added.name} is in the ${team?.name} now, but their link couldn't be made: ${made.message} Use Sign-in link to try again.`);
+        } else {
+          setLink(made);
+          onDone(`${added.name} is in the ${team?.name} now. Send them the link below to set their password.${renamed}`);
+        }
       } else onDone(`${added?.name ?? person.name.trim()} is in the ${team?.name} now.${renamed}`);
     } catch (e) {
       const fields = e instanceof ApiError ? e.fields : {};

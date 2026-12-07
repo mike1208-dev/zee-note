@@ -27,6 +27,17 @@ browser ──► Cloudflare Pages (web/out: the pages)
    each owner's **Sign-in link** and send it; each owner then makes their people's links in **Settings → Teams and
    people**. Nobody else has a password until they use their link.
 
+## Moving from the shared password
+
+A service set up before each person had a password of their own needs two changes on Render, **before** the update
+is deployed:
+
+1. **`ZEENOTE_ADMIN_PASSWORD` must pass the password rules:** 10 to 200 characters, without common words such as
+   `password`, `zeenote` or `123456`. The API checks it when it starts and doesn't start with one that fails, even if
+   it worked before. Change it first, so the deploy doesn't stop the service.
+2. **After the deploy,** follow step 5 above: only the admin can sign in until the links are sent. Then delete
+   `ZEENOTE_PASSWORD`; it opens nothing any more.
+
 ## Try it on this computer
 
 The same plain files as Cloudflare gets: `npm run build` in `web` makes `web/out/`. Open them with any static server,

@@ -58,8 +58,15 @@ export default function ConsolePage() {
     setBusy(false);
     try {
       await load();
-      setLink(await makeLink(owner.email, owner.name).catch(() => null)); // the owner's link at once, to send them
-      setToast({ text: `${created.name} is added. Send ${owner.name} the link to set their password.` });
+      // the owner's link at once, to send them. If it can't be made, the company is still added: the owner's
+      // Sign-in link button makes it again
+      const made = await makeLink(owner.email, owner.name).catch((e: Error) => e);
+      if (made instanceof Error) {
+        setToast({ text: `${created.name} is added, but ${owner.name}'s link couldn't be made: ${made.message} Use Sign-in link to try again.`, bad: true });
+      } else {
+        setLink(made);
+        setToast({ text: `${created.name} is added. Send ${owner.name} the link to set their password.` });
+      }
     } catch (e) {
       setError(`${created.name} is added, but the list couldn't be loaded again: ${(e as Error).message}`);
     }

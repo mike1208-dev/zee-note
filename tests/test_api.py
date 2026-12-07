@@ -555,6 +555,30 @@ def test_a_person_taken_out_of_every_team_cant_use_their_link(client):
     link = client.post("/api/links", headers=dan, json={"email": "leo@zeenote.ai"}).json()
     client.delete(f"/api/teams/{support}/people/leo@zeenote.ai", headers=dan)
     assert client.post("/api/password", json={"token": link["token"], "password": "leos-own-secret"}).status_code == 404
+    # nor sign in with the password they had, nor get a new link while they're in no team
+    assert client.post("/api/login", json={"email": "leo@zeenote.ai", "password": PASSWORD}).status_code == 401
+    assert client.post("/api/links", headers=dan, json={"email": "leo@zeenote.ai"}).status_code == 404
+    # added again, they set a new password from a new link
+    client.put(f"/api/teams/{support}/people", headers=dan, json={"email": "leo@zeenote.ai", "name": "Leo", "role": "Member"})
+    assert client.get("/api/me", headers=from_link(client, dan, "leo@zeenote.ai")).status_code == 200
+
+
+def test_the_admins_password_takes_as_long_as_anyones(client, monkeypatch):
+    checked = []
+    real = main.passwords.matches
+    monkeypatch.setattr(main.passwords, "matches", lambda found, password: checked.append(found) or real(found, password))
+    assert client.post("/api/login", json={"email": "admin@zeenote.ai", "password": db.ADMIN_PASSWORD}).status_code == 200
+    assert client.post("/api/login", json={"email": "admin@zeenote.ai", "password": "a-wrong-guess"}).status_code == 401
+    assert checked == [main.passwords.admin_hash(db.ADMIN_PASSWORD)] * 2  # an argon2 hash, as for everyone else
+
+
+def test_guesses_sent_at_once_check_no_more_than_the_limit(client):
+    from concurrent.futures import ThreadPoolExecutor
+
+    guess = lambda _: client.post("/api/login", json={"email": "mike@zeenote.ai", "password": "a-wrong-guess"}).status_code  # noqa: E731
+    with ThreadPoolExecutor(8) as threads:
+        answers = list(threads.map(guess, range(main.MOST_TRIES + 6)))
+    assert answers.count(401) <= main.MOST_TRIES and answers.count(429) >= 6
 
 
 def test_new_rules_get_short_different_ids(client):
