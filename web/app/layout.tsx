@@ -12,7 +12,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <head>
         <script dangerouslySetInnerHTML={{ __html: THEME }} />
       </head>
-      <body>{children}</body>
+      {/* browser extensions such as Grammarly add their own attributes to body before React loads. This only skips
+          the body's own attributes, not the page inside it */}
+      <body suppressHydrationWarning>{children}</body>
     </html>
   );
 }
