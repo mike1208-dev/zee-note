@@ -67,7 +67,7 @@ export function titlesOf(asks: Ask[], answers: Record<string, string>): Record<s
 
 // Each item of a question has its own box. A failed rule is a hint, with nothing to answer: it shows what the report
 // still lacks. "open" is what the written report still asks, or null before it's written
-export function Questions({ asks, answers, onAnswer, open, disabled, writing, onWrite }: {
+export function Questions({ asks, answers, onAnswer, open, disabled, writing, onWrite, onStop }: {
   asks: Ask[];
   answers: Record<string, string>;
   onAnswer: (key: string, value: string) => void;
@@ -75,6 +75,7 @@ export function Questions({ asks, answers, onAnswer, open, disabled, writing, on
   disabled: boolean;
   writing: boolean;
   onWrite: () => void;
+  onStop: () => void; // while writing, the button stops it
 }) {
   const [shown, setShown] = useState(false); // a title's problem shows under its box once Write report was clicked
   const answered = (ask: Ask, i: number, j: number) => Boolean(answers[`${i}-${j}`]?.trim()) && !problemOf(ask, answers[`${i}-${j}`]);
@@ -161,9 +162,15 @@ export function Questions({ asks, answers, onAnswer, open, disabled, writing, on
       </div>
       <div className="card-foot">
         <span className="faint small">Your answers are added to your notes.</span>
-        <button type="button" className="btn main" onClick={write} disabled={disabled}>
-          {writing ? "Writing…" : <>Write report <Icon name="arrow" size={14} /></>}
-        </button>
+        {writing ? (
+          <button type="button" className="btn" onClick={onStop}>
+            <span className="spinner sm" aria-hidden="true" /> Writing… Stop
+          </button>
+        ) : (
+          <button type="button" className="btn main" onClick={write} disabled={disabled}>
+            Write report <Icon name="arrow" size={14} />
+          </button>
+        )}
       </div>
     </section>
   );

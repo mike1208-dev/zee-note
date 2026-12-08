@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { api, type Checked, type Layout, type MySettings, type RuleResult, type SavedTemplate, type Written } from "@/lib/api";
+import { api, STOPPED, type Checked, type Layout, type MySettings, type RuleResult, type SavedTemplate, type Written } from "@/lib/api";
 import { copyReport } from "@/lib/copy";
 import { draftKey, loadDraft, removeDraft, saveDraft, today } from "@/lib/drafts";
 import { useSession } from "@/lib/session";
@@ -87,6 +87,7 @@ export default function WritePage() {
   const [savedText, setSavedText] = useState(""); // the text last saved to My reports: Save again only after an edit
   const [confirmingClear, setConfirmingClear] = useState(false);
   const clearButton = useRef<HTMLButtonElement>(null);
+  const stopper = useRef<AbortController | null>(null); // stops the AI call being waited for
   const notesBox = useRef<HTMLTextAreaElement>(null);
   // the team on screen now: a reply for a team that's no longer chosen is dropped, so it never shows under another team
   const teamNow = useRef<number | undefined>(undefined);
@@ -183,6 +184,20 @@ export default function WritePage() {
   const field = (name: Field) => ({ id: `field-${name}`, "aria-invalid": Boolean(problems[name]), "aria-describedby": problems[name] ? `problem-${name}` : undefined });
   const problem = (name: Field) => problems[name] && <span id={`problem-${name}`} className="field-problem">{problems[name]}</span>;
 
+  // Stop while the AI works: the page goes back to how it was, with the notes, answers and settings kept. The API may
+  // still finish the call, but nothing waits for it
+  function stop() {
+    stopper.current?.abort();
+  }
+
+  function startCall(): AbortSignal {
+    stopper.current?.abort();
+    stopper.current = new AbortController();
+    return stopper.current.signal;
+  }
+
+  const stopped = (e: unknown) => (e as { status?: number }).status === STOPPED;
+
   // What failed, so Try again does it again. The notes, questions and answers stay
   function fail(step: "checking" | "writing", error: Error) {
     setError(error.message);
@@ -191,11 +206,12 @@ export default function WritePage() {
 
   // titles and done_statuses: the answers to "What is the title of" and "What is the status", which the API gives to
   // their tasks itself
-  async function writeReport(answered: string[], titles: Record<string, string>, check_ai: boolean, done_statuses: Record<string, string> = {}) {
+  async function writeReport(answered: string[], titles: Record<string, string>, check_ai: boolean, signal: AbortSignal, done_statuses: Record<string, string> = {}) {
     const number = (value: string) => (value === "" ? null : Number(value));
     return api<Written>("/reports/write", {
       body: { team_id: team!.id, notes, answers: answered, titles, done_statuses, day, first_section: firstSection, done_hours: number(hours[0]), plan_hours: number(hours[1]), ...mine, check_ai },
       timeout: AI_TIMEOUT,
+      signal,
     });
   }
 
@@ -206,11 +222,13 @@ export default function WritePage() {
     setBusy("checking");
     setError("");
     setFailed("");
+    const before = { written, checked, asked };
     setWritten(null);
     setChecked(null);
     const forTeam = team!.id;
+    const signal = startCall();
     try {
-      const result = await writeReport([], {}, true);
+      const result = await writeReport([], {}, true, signal);
       if (teamNow.current !== forTeam) return;
       if (JSON.stringify(result.asks) !== JSON.stringify(asked?.asks)) setAnswers({}); // the same questions keep their answers
       // only the rules' hints, with nothing to answer: the report is ready, and its rule list says what they are
@@ -224,7 +242,11 @@ export default function WritePage() {
           card?.querySelector<HTMLElement>("input, [role=combobox]")?.focus({ preventScroll: true });
         });
     } catch (e) {
-      if (teamNow.current === forTeam) fail("checking", e as Error);
+      if (stopped(e)) {
+        setWritten(before.written);
+        setChecked(before.checked);
+        setAsked(before.asked);
+      } else if (teamNow.current === forTeam) fail("checking", e as Error);
     } finally {
       setBusy("");
     }
@@ -235,14 +257,19 @@ export default function WritePage() {
     setBusy("writing");
     setError("");
     setFailed("");
+    const before = { written, checked };
     setWritten(null);
     setChecked(null);
     const forTeam = team!.id;
+    const signal = startCall();
     try {
-      const result = await writeReport(answersAsNotes(asked!.asks, answers), titlesOf(asked!.asks, answers), false, doneStatusesOf(asked!.asks, answers));
+      const result = await writeReport(answersAsNotes(asked!.asks, answers), titlesOf(asked!.asks, answers), false, signal, doneStatusesOf(asked!.asks, answers));
       if (teamNow.current === forTeam) show(withEarlierRules(result, asked!));
     } catch (e) {
-      if (teamNow.current === forTeam) fail("writing", e as Error);
+      if (stopped(e)) {
+        setWritten(before.written);
+        setChecked(before.checked);
+      } else if (teamNow.current === forTeam) fail("writing", e as Error);
     } finally {
       setBusy("");
     }
@@ -252,14 +279,14 @@ export default function WritePage() {
     setChecking(true);
     const forTeam = team!.id;
     try {
-      const result = await api<Checked>("/reports/check", { body: { team_id: forTeam, text, questions: written!.questions }, timeout: AI_TIMEOUT });
+      const result = await api<Checked>("/reports/check", { body: { team_id: forTeam, text, questions: written!.questions }, timeout: AI_TIMEOUT, signal: startCall() });
       if (teamNow.current !== forTeam) return;
       // a rule the edits broke opens the rule list, which says why
       const problem = (rule: RuleResult) => rule.status === "FAIL" || rule.status === "WARN";
       if (result.rules.some((rule) => problem(rule) && !checked?.rules.some((old) => old.id === rule.id && problem(old)))) setShowRules(true);
       setChecked(result);
     } catch (e) {
-      if (teamNow.current === forTeam) setToast({ text: (e as Error).message, bad: true });
+      if (!stopped(e) && teamNow.current === forTeam) setToast({ text: (e as Error).message, bad: true });
     } finally {
       setChecking(false);
     }
@@ -368,9 +395,16 @@ export default function WritePage() {
                   </button>
                   <span className="faint small">{notes.length.toLocaleString("en-US")} / 8,000</span>
                 </div>
-                <button className="btn main" disabled={writing || !notes.trim()} aria-describedby="check-notes-does">
-                  {busy === "checking" ? "Checking…" : <>Check notes <Icon name="arrow" size={14} /></>}
-                </button>
+                {/* while checking, the same place stops it */}
+                {busy === "checking" ? (
+                  <button type="button" className="btn" onClick={stop}>
+                    <span className="spinner sm" aria-hidden="true" /> Checking… Stop
+                  </button>
+                ) : (
+                  <button className="btn main" disabled={writing || !notes.trim()} aria-describedby="check-notes-does">
+                    Check notes <Icon name="arrow" size={14} />
+                  </button>
+                )}
               </div>
             </section>
             {/* the button does more than its name says: it also writes the report when nothing is missing */}
@@ -384,7 +418,7 @@ export default function WritePage() {
             {/* the notes stay editable: Check notes again asks again */}
             {asked && (
               <Questions asks={asked.asks} answers={answers} onAnswer={(key, value) => setAnswers({ ...answers, [key]: value })} open={checked?.asks ?? null}
-                disabled={writing} writing={busy === "writing"} onWrite={writeWithAnswers} />
+                disabled={writing} writing={busy === "writing"} onWrite={writeWithAnswers} onStop={stop} />
             )}
 
             <section className="card flush" aria-live="polite">
@@ -418,8 +452,8 @@ export default function WritePage() {
                   </div>
                 </div>
               )}
-              {busy === "checking" && <Waiting title="Checking your notes…" doing="ZeeNote sorts your notes, checks every fact against them, then checks the team's rules." />}
-              {busy === "writing" && <Waiting title="Writing your daily report…" doing="ZeeNote adds your answers and writes the report in your team's format." />}
+              {busy === "checking" && <Waiting title="Checking your notes…" doing="ZeeNote sorts your notes, checks every fact against them, then checks the team's rules." onStop={stop} />}
+              {busy === "writing" && <Waiting title="Writing your daily report…" doing="ZeeNote adds your answers and writes the report in your team's format." onStop={stop} />}
               {!writing && !written && !error && (
                 <div className="empty">
                   <span className="icon-ring"><Icon name="file" size={20} /></span>
@@ -480,8 +514,8 @@ export default function WritePage() {
                     </button>
                     <div className="row">
                       {edited && (
-                        <button type="button" className="btn" onClick={checkAgain} disabled={checking}>
-                          <Icon name="refresh" size={14} /> {checking ? "Checking…" : "Check again"}
+                        <button type="button" className="btn" onClick={checking ? stop : checkAgain}>
+                          {checking ? <><span className="spinner sm" aria-hidden="true" /> Checking… Stop</> : <><Icon name="refresh" size={14} /> Check again</>}
                         </button>
                       )}
                       <button type="button" className="btn" onClick={save} disabled={saving || text === savedText}>
