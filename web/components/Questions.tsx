@@ -83,8 +83,9 @@ export function Questions({ asks, answers, onAnswer, open, disabled, writing, on
   const questions = asks.filter((ask) => !ask.hint);
   const hints = asks.filter((ask) => ask.hint && !ask.skipped);
   const skipped = asks.filter((ask) => ask.skipped);
-  const done = open !== null && open.every((ask) => ask.hint);
   const count = questions.reduce((sum, ask) => sum + rowsOf(ask).length, 0);
+  // nothing to ask is a step of its own too: Write report shows the report, so each button does one thing
+  const done = count === 0 || (open !== null && open.every((ask) => ask.hint));
 
   // A title that can't be one stops the writing, with the cursor in its box
   function write() {
@@ -103,11 +104,13 @@ export function Questions({ asks, answers, onAnswer, open, disabled, writing, on
         <div className="title-row">
           <span className="badge-num">2</span>
           <div>
-            <h2>{count === 1 ? "1 question" : `${count} questions`}</h2>
-            <p className="soft small">Leave one empty to skip it. Changed your notes? Click Check notes again.</p>
+            <h2>{count === 0 ? "No questions" : count === 1 ? "1 question" : `${count} questions`}</h2>
+            <p className="soft small">
+              {count === 0 ? "Your notes have everything the report needs. Click Write report to see it." : "Leave one empty to skip it. Changed your notes? Click Check notes again."}
+            </p>
           </div>
         </div>
-        {done && <span className="tag ok"><Icon name="check" size={12} /> All answered</span>}
+        {done && <span className="tag ok"><Icon name="check" size={12} /> {count === 0 ? "Nothing missing" : "All answered"}</span>}
       </div>
       {/* the part of the notes first, then the question about it; not a label, so a click on the words opens nothing.
           Many questions scroll inside the card, so Write report stays in reach */}
@@ -161,7 +164,7 @@ export function Questions({ asks, answers, onAnswer, open, disabled, writing, on
         )}
       </div>
       <div className="card-foot">
-        <span className="faint small">Your answers are added to your notes.</span>
+        <span className="faint small">{count === 0 ? "Nothing to answer." : "Your answers are added to your notes."}</span>
         {writing ? (
           <button type="button" className="btn" onClick={onStop}>
             <span className="spinner sm" aria-hidden="true" /> Writing… Stop

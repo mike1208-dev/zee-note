@@ -88,6 +88,7 @@ export default function WritePage() {
   const [confirmingClear, setConfirmingClear] = useState(false);
   const clearButton = useRef<HTMLButtonElement>(null);
   const stopper = useRef<AbortController | null>(null); // stops the AI call being waited for
+  const askedWith = useRef(""); // the settings Check notes wrote the report with
   const notesBox = useRef<HTMLTextAreaElement>(null);
   // the team on screen now: a reply for a team that's no longer chosen is dropped, so it never shows under another team
   const teamNow = useRef<number | undefined>(undefined);
@@ -163,7 +164,7 @@ export default function WritePage() {
   const usesGreeting = layout?.greeting ?? true;
 
   function settingsOk(): boolean {
-    const hoursProblem = (value: string) => (value === "" || Number(value) < 0 || Number(value) > 24 ? "Write the hours." : "");
+    const hoursProblem = (value: string) => (value === "" || Number(value) < 0 || Number(value) > 24 ? "Input correctly." : "");
     const found: Partial<Record<Field, string>> = {
       reviewer: mine.reviewer.trim() ? "" : "Write who checks your report.",
       day: day ? "" : "Pick the date of the report.",
@@ -198,6 +199,9 @@ export default function WritePage() {
 
   const stopped = (e: unknown) => (e as { status?: number }).status === STOPPED;
 
+  // The settings the report was written with, so Write report can show it as it is when nothing changed since
+  const settingsNow = () => JSON.stringify({ day, firstSection, hours, mine });
+
   // What failed, so Try again does it again. The notes, questions and answers stay
   function fail(step: "checking" | "writing", error: Error) {
     setError(error.message);
@@ -231,16 +235,15 @@ export default function WritePage() {
       const result = await writeReport([], {}, true, signal);
       if (teamNow.current !== forTeam) return;
       if (JSON.stringify(result.asks) !== JSON.stringify(asked?.asks)) setAnswers({}); // the same questions keep their answers
-      // only the rules' hints, with nothing to answer: the report is ready, and its rule list says what they are
-      const toAnswer = result.asks.some((ask) => !ask.hint);
-      setAsked(toAnswer ? result : null);
-      if (!toAnswer) show(result);
-      else
-        setTimeout(() => {
-          const card = document.getElementById("questions");
-          card?.scrollIntoView({ behavior: "smooth", block: "start" });
-          card?.querySelector<HTMLElement>("input, [role=combobox]")?.focus({ preventScroll: true });
-        });
+      // always the questions next, even with none to answer: Check notes checks, and Write report writes. The report is
+      // in this result already, so Write report shows it without asking the AI again
+      setAsked(result);
+      askedWith.current = settingsNow();
+      setTimeout(() => {
+        const card = document.getElementById("questions");
+        card?.scrollIntoView({ behavior: "smooth", block: "start" });
+        card?.querySelector<HTMLElement>("input, [role=combobox], .card-foot .btn.main")?.focus({ preventScroll: true });
+      });
     } catch (e) {
       if (stopped(e)) {
         setWritten(before.written);
@@ -254,6 +257,16 @@ export default function WritePage() {
 
   async function writeWithAnswers() {
     if (!settingsOk()) return;
+    const answered = answersAsNotes(asked!.asks, answers);
+    const titles = titlesOf(asked!.asks, answers);
+    const statuses = doneStatusesOf(asked!.asks, answers);
+    // no answers, and the same settings: the report Check notes wrote is the one, at once and without the AI
+    if (!answered.length && !Object.keys(titles).length && !Object.keys(statuses).length && askedWith.current === settingsNow()) {
+      setError("");
+      setFailed("");
+      show(asked!);
+      return;
+    }
     setBusy("writing");
     setError("");
     setFailed("");
@@ -263,7 +276,7 @@ export default function WritePage() {
     const forTeam = team!.id;
     const signal = startCall();
     try {
-      const result = await writeReport(answersAsNotes(asked!.asks, answers), titlesOf(asked!.asks, answers), false, signal, doneStatusesOf(asked!.asks, answers));
+      const result = await writeReport(answered, titles, false, signal, statuses);
       if (teamNow.current === forTeam) show(withEarlierRules(result, asked!));
     } catch (e) {
       if (stopped(e)) {
@@ -407,9 +420,9 @@ export default function WritePage() {
                 )}
               </div>
             </section>
-            {/* the button does more than its name says: it also writes the report when nothing is missing */}
+            {/* what comes after Check notes: the questions, even none, then Write report */}
             <p id="check-notes-does" className="hint" style={{ marginTop: -10 }}>
-              <Icon name="file" size={13} /> Check notes reads your notes and asks about anything missing. With nothing to ask, it writes the report right away.
+              <Icon name="file" size={13} /> Check notes reads your notes and asks about anything missing. Then Write report shows the report.
             </p>
             <p className="hint" style={{ marginTop: -14 }}>
               <Icon name="lock" size={13} /> Don&apos;t write keys or passwords: your notes are sent to an AI service.
@@ -457,9 +470,9 @@ export default function WritePage() {
               {!writing && !written && !error && (
                 <div className="empty">
                   <span className="icon-ring"><Icon name="file" size={20} /></span>
-                  <b>{asked ? "Answer the questions first" : "Your report shows up here"}</b>
+                  <b>{!asked ? "Your report shows up here" : asked.asks.some((ask) => !ask.hint) ? "Answer the questions first" : "Your report is ready"}</b>
                   <span className="small">
-                    {asked ? <>Then click <b>Write report</b>.</> : <>Write your notes and click <b>Check notes</b>. ZeeNote asks about anything missing first, or writes the report right away.</>}
+                    {asked ? <>{asked.asks.some((ask) => !ask.hint) ? "Then click" : "Click"} <b>Write report</b> to see it.</> : <>Write your notes and click <b>Check notes</b>. ZeeNote asks about anything missing, then <b>Write report</b> shows the report.</>}
                   </span>
                   {!asked && !notes.trim() && (
                     <button type="button" className="btn sm accent" style={{ marginTop: 10 }} onClick={() => setNotes(SAMPLE)}>
