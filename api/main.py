@@ -676,21 +676,23 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
     def team_reports(team_id: int, day: date, user=Depends(signed_in), conn: psycopg.Connection = Database):
         """
         A team's reports for one day, for its managers and the company's owner, with who in the team has none yet, and the
-        last days that have reports, newest first.
+        last days that have reports, newest first. Never the reader's own: those are in My reports, and they know whether
+        they've written one
         """
         reads_team(conn, user, team_id)
         reports = conn.execute(
             "select reports.id, email, users.name, substr(text, 1, 300) as text, " + UTC_TIME.format("reports.created_at") + " as created_at"
-            " from reports join users using (email) where team_id = %s and day = %s order by users.name, email",
-            (team_id, day),
+            " from reports join users using (email) where team_id = %s and day = %s and email <> %s order by users.name, email",
+            (team_id, day, user["email"]),
         )
-        # not the person reading: they know whether they've written theirs
         missing = conn.execute(
             "select email, name, role from members join users using (email) where team_id = %s and email <> %s"
             " and email not in (select email from reports where team_id = %s and day = %s) order by name, email",
             (team_id, user["email"], team_id, day),
         )
-        days = conn.execute("select day, count(*) as reports from reports where team_id = %s group by day order by day desc limit %s", (team_id, REPORT_DAYS))
+        days = conn.execute(
+            "select day, count(*) as reports from reports where team_id = %s and email <> %s group by day order by day desc limit %s", (team_id, user["email"], REPORT_DAYS)
+        )
         return {
             "day": day.isoformat(),
             "reports": [dict(row) for row in reports],

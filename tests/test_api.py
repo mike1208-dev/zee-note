@@ -639,13 +639,18 @@ def test_managers_and_the_owner_read_their_teams_reports_for_a_day(client):
     earlier = date.fromordinal(date.today().toordinal() - 3).isoformat()
     client.post("/api/reports", headers=mike, json={"team_id": cova, "day": DAY, "notes": "mike's own notes", "text": "- **Today** fixed the login page"})
     client.post("/api/reports", headers=lina, json={"team_id": cova, "day": earlier, "text": "- **Today** older"})
-    for reader in (illia, dan):  # the team's manager, and the company's owner
-        data = client.get(f"/api/teams/{cova}/reports", headers=reader, params={"day": DAY}).json()
-        assert [(row["name"], row["text"]) for row in data["reports"]] == [("Mike", "- **Today** fixed the login page")]
-        # who has none for that day, but not the person reading
-        assert [person["name"] for person in data["missing"]] == (["Lina"] if reader is illia else ["Illia", "Lina"])
-        assert [(row["day"], row["reports"]) for row in data["days"]] == [(DAY, 1), (earlier, 1)]  # newest day first
-    assert client.get(f"/api/teams/{cova}/reports", headers=dan, params={"day": earlier}).json()["missing"][0]["name"] == "Illia"
+    client.post("/api/reports", headers=illia, json={"team_id": cova, "day": earlier, "text": "- **Today** the manager's own"})
+    # the team's manager: never their own report, nor themselves under "No report yet"; it's in My reports
+    data = client.get(f"/api/teams/{cova}/reports", headers=illia, params={"day": DAY}).json()
+    assert [(row["name"], row["text"]) for row in data["reports"]] == [("Mike", "- **Today** fixed the login page")]
+    assert [person["name"] for person in data["missing"]] == ["Lina"]
+    assert [(row["day"], row["reports"]) for row in data["days"]] == [(DAY, 1), (earlier, 1)]  # newest day first, without their own
+    assert [row["name"] for row in client.get(f"/api/teams/{cova}/reports", headers=illia, params={"day": earlier}).json()["reports"]] == ["Lina"]
+    # the company's owner, who writes none, sees everyone's
+    data = client.get(f"/api/teams/{cova}/reports", headers=dan, params={"day": DAY}).json()
+    assert [row["name"] for row in data["reports"]] == ["Mike"] and [person["name"] for person in data["missing"]] == ["Illia", "Lina"]
+    assert [(row["day"], row["reports"]) for row in data["days"]] == [(DAY, 1), (earlier, 2)]
+    assert [row["name"] for row in client.get(f"/api/teams/{cova}/reports", headers=dan, params={"day": earlier}).json()["reports"]] == ["Illia", "Lina"]
     assert client.get(f"/api/teams/{cova}/reports", headers=mike, params={"day": DAY}).status_code == 403  # a member sees only their own
     assert client.get(f"/api/teams/{cova}/reports", headers=yuki, params={"day": DAY}).status_code == 403  # another team's manager
     assert client.get(f"/api/teams/{cova}/reports", headers=nora, params={"day": DAY}).status_code == 404  # another company's team
