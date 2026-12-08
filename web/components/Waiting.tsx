@@ -14,8 +14,7 @@ function useSeconds() {
 }
 
 // While the AI works, which takes about 15–30 seconds: what it does and the time so far, so it's clear nothing is stuck
-// onStop: a Stop button, so a slow AI never holds the page
-export function Waiting({ title, doing, onStop }: { title: string; doing: string; onStop?: () => void }) {
+export function Waiting({ title, doing }: { title: string; doing: string }) {
   const seconds = useSeconds();
   return (
     <div className="empty">
@@ -25,11 +24,6 @@ export function Waiting({ title, doing, onStop }: { title: string; doing: string
       {/* a screen reader isn't told every second, only when it's slower than usual */}
       <span className="small faint" aria-hidden="true">This usually takes 15–30 seconds · {seconds} s</span>
       {seconds >= 45 && <span className="small">Still working. The AI is slower than usual right now.</span>}
-      {onStop && (
-        <button type="button" className="btn sm" onClick={onStop} style={{ marginTop: 8 }}>
-          Stop
-        </button>
-      )}
     </div>
   );
 }

@@ -428,8 +428,9 @@ export default function WritePage() {
               <Icon name="lock" size={13} /> Don&apos;t write keys or passwords: your notes are sent to an AI service.
             </p>
 
-            {/* the notes stay editable: Check notes again asks again */}
-            {asked && (
+            {/* the notes stay editable: Check notes again asks again. While it does, the questions of the last check are
+                hidden, as they may not fit the new notes; Stop brings them back */}
+            {asked && busy !== "checking" && (
               <Questions asks={asked.asks} answers={answers} onAnswer={(key, value) => setAnswers({ ...answers, [key]: value })} open={checked?.asks ?? null}
                 disabled={writing} writing={busy === "writing"} onWrite={writeWithAnswers} onStop={stop} />
             )}
@@ -465,8 +466,8 @@ export default function WritePage() {
                   </div>
                 </div>
               )}
-              {busy === "checking" && <Waiting title="Checking your notes…" doing="ZeeNote sorts your notes, checks every fact against them, then checks the team's rules." onStop={stop} />}
-              {busy === "writing" && <Waiting title="Writing your daily report…" doing="ZeeNote adds your answers and writes the report in your team's format." onStop={stop} />}
+              {busy === "checking" && <Waiting title="Checking your notes…" doing="ZeeNote sorts your notes, checks every fact against them, then checks the team's rules." />}
+              {busy === "writing" && <Waiting title="Writing your daily report…" doing="ZeeNote adds your answers and writes the report in your team's format." />}
               {!writing && !written && !error && (
                 <div className="empty">
                   <span className="icon-ring"><Icon name="file" size={20} /></span>

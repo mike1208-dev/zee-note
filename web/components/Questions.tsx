@@ -81,8 +81,6 @@ export function Questions({ asks, answers, onAnswer, open, disabled, writing, on
   const answered = (ask: Ask, i: number, j: number) => Boolean(answers[`${i}-${j}`]?.trim()) && !problemOf(ask, answers[`${i}-${j}`]);
   const solved = (ask: Ask, item: string) => open !== null && !open.some((other) => other.ask === ask.ask && (!item || other.items.includes(item)));
   const questions = asks.filter((ask) => !ask.hint);
-  const hints = asks.filter((ask) => ask.hint && !ask.skipped);
-  const skipped = asks.filter((ask) => ask.skipped);
   const count = questions.reduce((sum, ask) => sum + rowsOf(ask).length, 0);
   // nothing to ask is a step of its own too: Write report shows the report, so each button does one thing
   const done = count === 0 || (open !== null && open.every((ask) => ask.hint));
@@ -140,28 +138,8 @@ export function Questions({ asks, answers, onAnswer, open, disabled, writing, on
             );
           }),
         )}
-        {hints.length > 0 && (
-          <div className="question hints">
-            <span className="ask">The rules the draft doesn&apos;t pass yet</span>
-            <p className="soft small">Nothing to answer here: the report shows them too, and Edit lets you fix them after it&apos;s written.</p>
-            <ul className="hint-list">
-              {hints.map((ask) => (
-                <li key={ask.ask}><Icon name="alert" size={13} /> {ask.ask}</li>
-              ))}
-            </ul>
-          </div>
-        )}
-        {/* rules that couldn't be checked, such as the AI's ones with it off: they didn't fail */}
-        {skipped.length > 0 && (
-          <div className="question hints">
-            <span className="ask">Not checked</span>
-            <ul className="hint-list">
-              {skipped.map((ask) => (
-                <li key={ask.ask}><Icon name="eye" size={13} /> {ask.ask}</li>
-              ))}
-            </ul>
-          </div>
-        )}
+        {/* the rules' hints aren't listed here: they're questions to nobody. The report shows them, as points still open
+            and in its rule list, where Edit can fix them */}
       </div>
       <div className="card-foot">
         <span className="faint small">{count === 0 ? "Nothing to answer." : "Your answers are added to your notes."}</span>
