@@ -115,7 +115,7 @@ export function ReportView({ team }: { team?: boolean }) {
                   <dd>{report.team}</dd>
                   <dt>Report date</dt>
                   <dd>{new Date(`${report.day}T00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}</dd>
-                  <dt>Copied</dt>
+                  <dt>Saved</dt>
                   <dd>{saved}</dd>
                 </dl>
               </div>

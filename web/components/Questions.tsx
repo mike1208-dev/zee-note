@@ -13,8 +13,10 @@ const CHOICES: Record<string, string[]> = {
   "What is the status of the PR (for example Merged or In review)?": ["Merged", "In review", "Draft", "Open", "Closed"],
 };
 
-// Its answers go to the API on their own (titles), and code gives each to its task
+// Their answers go to the API on their own (titles, done_statuses), and code gives each to its task: as lines of the
+// notes, the AI could put one on another task or make it a note of its own
 const TITLE = "What is the title of:";
+const STATUS = "What is the status (Done or In progress)?";
 
 // Why an answer can't be a title, or "" when it can (as title_problem in checker/writer.py)
 export function titleProblem(title: string): string {
@@ -26,15 +28,28 @@ export function titleProblem(title: string): string {
 
 const problemOf = (ask: Ask, answer: string | undefined) => (ask.ask === TITLE && answer?.trim() ? titleProblem(answer) : "");
 
-// The answers written as notes, "item: answer". An empty box is skipped, and so are the titles and the rules' hints
+// The answers written as notes, "item: answer". An empty box is skipped, and so are the titles, the statuses and the
+// rules' hints
 export function answersAsNotes(asks: Ask[], answers: Record<string, string>): string[] {
   return asks.flatMap((ask, i) =>
-    ask.hint || ask.ask === TITLE
+    ask.hint || ask.ask === TITLE || ask.ask === STATUS
       ? []
       : rowsOf(ask).flatMap((item, j) => {
           const answer = answers[`${i}-${j}`]?.trim();
           return answer ? [item ? `${item}: ${answer}` : answer] : [];
         }),
+  );
+}
+
+// The answers to "What is the status (Done or In progress)?", by their item: the task, or "issue-96"
+export function doneStatusesOf(asks: Ask[], answers: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(
+    asks.flatMap((ask, i) =>
+      ask.ask !== STATUS ? [] : ask.items.flatMap((item, j) => {
+        const answer = answers[`${i}-${j}`]?.trim();
+        return answer ? [[item, answer]] : [];
+      }),
+    ),
   );
 }
 

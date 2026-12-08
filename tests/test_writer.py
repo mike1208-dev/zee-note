@@ -760,6 +760,22 @@ def test_a_title_with_a_key_or_password_is_refused(titles):
         extract("yesterday worked on issue 96. no blockers", client=FakeClient(ANSWER), day=date(2026, 11, 25), titles=titles)
 
 
+def test_a_status_answer_stays_with_its_task():
+    # the AI put the task among the notes this time; the answer brings it back, and is never a note of its own
+    answer = {**ANSWER, "done": [{"task": "Fix the login page", "issue": "95", "status": "Done", "refs": []}], "plans": [], "others": ["Practiced the project presentation", "In progress"]}
+    notes = "issue 95 fix the login page done\npracticed the project presentation\nno blockers"
+    draft = extract(notes, client=FakeClient(answer), day=date(2026, 11, 25), done_statuses={"Practiced the project presentation": "In progress"})
+    assert [(item.task, item.status) for item in draft.done] == [("Fix the login page", "Done"), ("Practiced the project presentation", "In progress")]
+    assert draft.others == [] and "Status of Practiced the project presentation: In progress" in draft.notes
+    assert not any(question.startswith("What is the status") for question in draft.questions)
+
+
+def test_a_status_answer_reaches_a_task_the_ai_kept():
+    answer = {**ANSWER, "done": [{"task": "Practiced the project presentation", "issue": "", "status": "", "refs": []}], "plans": []}
+    draft = extract("practiced the project presentation. no blockers", client=FakeClient(answer), day=date(2026, 11, 25), done_statuses={"Practiced the project presentation": "Done"})
+    assert draft.done[0].status == "Done" and not any(question.startswith("What is the status") for question in draft.questions)
+
+
 def test_a_title_answer_wins_over_one_the_ai_made_up_this_time():
     # asked "What is the title of: issue-96", but on Write report the AI gives issue 96 a title of its own
     answer = {**ANSWER, "done": [{"task": "Issue 96 work", "issue": "96", "status": "", "refs": []}], "plans": []}

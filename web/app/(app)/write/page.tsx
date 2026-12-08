@@ -6,7 +6,7 @@ import { api, type Checked, type Layout, type MySettings, type RuleResult, type 
 import { copyReport } from "@/lib/copy";
 import { draftKey, loadDraft, removeDraft, saveDraft, today } from "@/lib/drafts";
 import { useSession } from "@/lib/session";
-import { Questions, answersAsNotes, titlesOf } from "@/components/Questions";
+import { Questions, answersAsNotes, doneStatusesOf, titlesOf } from "@/components/Questions";
 import { RuleList } from "@/components/RuleList";
 import { Waiting, WaitingLine } from "@/components/Waiting";
 import { Icon } from "@/components/Icon";
@@ -84,6 +84,7 @@ export default function WritePage() {
   const [problems, setProblems] = useState<Partial<Record<Field, string>>>({});
   const [layout, setLayout] = useState<Layout | null>(null); // the team's format: which settings its reports use
   const [saving, setSaving] = useState(false);
+  const [savedText, setSavedText] = useState(""); // the text last saved to My reports: Save again only after an edit
   const [confirmingClear, setConfirmingClear] = useState(false);
   const clearButton = useRef<HTMLButtonElement>(null);
   const notesBox = useRef<HTMLTextAreaElement>(null);
@@ -188,11 +189,12 @@ export default function WritePage() {
     setFailed(step);
   }
 
-  // titles: the answers to "What is the title of", which the API gives to their tasks itself
-  async function writeReport(answered: string[], titles: Record<string, string>, check_ai: boolean) {
+  // titles and done_statuses: the answers to "What is the title of" and "What is the status", which the API gives to
+  // their tasks itself
+  async function writeReport(answered: string[], titles: Record<string, string>, check_ai: boolean, done_statuses: Record<string, string> = {}) {
     const number = (value: string) => (value === "" ? null : Number(value));
     return api<Written>("/reports/write", {
-      body: { team_id: team!.id, notes, answers: answered, titles, day, first_section: firstSection, done_hours: number(hours[0]), plan_hours: number(hours[1]), ...mine, check_ai },
+      body: { team_id: team!.id, notes, answers: answered, titles, done_statuses, day, first_section: firstSection, done_hours: number(hours[0]), plan_hours: number(hours[1]), ...mine, check_ai },
       timeout: AI_TIMEOUT,
     });
   }
@@ -237,7 +239,7 @@ export default function WritePage() {
     setChecked(null);
     const forTeam = team!.id;
     try {
-      const result = await writeReport(answersAsNotes(asked!.asks, answers), titlesOf(asked!.asks, answers), false);
+      const result = await writeReport(answersAsNotes(asked!.asks, answers), titlesOf(asked!.asks, answers), false, doneStatusesOf(asked!.asks, answers));
       if (teamNow.current === forTeam) show(withEarlierRules(result, asked!));
     } catch (e) {
       if (teamNow.current === forTeam) fail("writing", e as Error);
@@ -263,19 +265,24 @@ export default function WritePage() {
     }
   }
 
-  async function copyAndSave() {
-    if (saving) return; // a second click while saving would report the new report as "updated"
-    setSaving(true);
-    // copy first, while the click still allows it, then save
+  // Copy and Save are apart: copying only copies, and saving only keeps it in My reports
+  async function copy() {
     const fresh = rendered?.text === text ? rendered : null;
     const copied = await copyReport({ text, html: fresh?.html, slack: fresh?.slack });
+    setToast(copied ? { text: "Copied. Paste it into Slack." } : { text: "This browser didn't allow copying, so copy it from Edit.", bad: true });
+  }
+
+  async function save() {
+    if (saving || text === savedText) return; // a second click while saving would report the new report as "updated"
+    setSaving(true);
     try {
-      const { replaced } = await api<{ replaced: boolean }>("/reports", { body: { team_id: team!.id, day: written!.day, notes: written!.notes, text } }); // with the answers, for the day it was written for
+      // with the answers, for the day it was written for. One report per day: saving again updates it
+      const { replaced } = await api<{ replaced: boolean }>("/reports", { body: { team_id: team!.id, day: written!.day, notes: written!.notes, text } });
+      setSavedText(text);
       removeDraft(draftOf); // it's in My reports now. The page keeps it until another page or a reload
-      const kept = replaced ? "This day's report in My reports is updated." : "It's saved in My reports.";
-      setToast(copied ? { text: `Copied. Paste it into Slack. ${kept}` } : { text: `${kept} This browser didn't allow copying, so copy it from Edit.`, bad: true });
+      setToast({ text: replaced ? "Saved. This day's report in My reports is updated." : "Saved in My reports." });
     } catch (e) {
-      setToast({ text: `${copied ? "Copied" : "Not copied"}, but not saved: ${(e as Error).message}`, bad: true });
+      setToast({ text: `Not saved: ${(e as Error).message}`, bad: true });
     } finally {
       setSaving(false);
     }
@@ -386,7 +393,7 @@ export default function WritePage() {
                   <span className="badge-num">3</span>
                   <div>
                     <h2>Daily report</h2>
-                    <p className="soft small">How it will look in Slack. Every report you copy is saved in <Link href="/reports">My reports</Link>.</p>
+                    <p className="soft small">How it will look in Slack. Save it to keep it in <Link href="/reports">My reports</Link>.</p>
                   </div>
                 </div>
                 {written && (
@@ -433,7 +440,7 @@ export default function WritePage() {
                   {!asked && checked.points.length > 0 && (
                     <div className="card-body" style={{ paddingBottom: 0 }}>
                       <div className="notice">
-                        <b>{checked.points.length} point{checked.points.length === 1 ? " is" : "s are"} still open.</b> Fix them in Edit, or copy it as it is.
+                        <b>{checked.points.length} point{checked.points.length === 1 ? " is" : "s are"} still open.</b> Fix them in Edit, or copy and save it as it is.
                         <ul className="points">
                           {checked.points.map((point) => <li key={point}>{point}</li>)}
                         </ul>
@@ -477,8 +484,11 @@ export default function WritePage() {
                           <Icon name="refresh" size={14} /> {checking ? "Checking…" : "Check again"}
                         </button>
                       )}
-                      <button type="button" className="btn main" onClick={copyAndSave} disabled={saving}>
-                        <Icon name="copy" size={14} /> {saving ? "Saving…" : "Copy for Slack"}
+                      <button type="button" className="btn" onClick={save} disabled={saving || text === savedText}>
+                        {text === savedText ? <><Icon name="check" size={14} /> Saved</> : saving ? "Saving…" : <><Icon name="reports" size={14} /> Save</>}
+                      </button>
+                      <button type="button" className="btn main" onClick={copy}>
+                        <Icon name="copy" size={14} /> Copy for Slack
                       </button>
                     </div>
                   </div>

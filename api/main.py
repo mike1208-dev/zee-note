@@ -132,6 +132,7 @@ class WriteIn(In):
     greeting: str = Field("", max_length=300)
     answers: list[Answer] = Field([], max_length=50)  # to the questions about the notes, written as notes
     titles: dict[Annotated[str, Field(max_length=200)], Answer] = Field({}, max_length=50)  # to "What is the title of", by its item: code gives each to its task
+    done_statuses: dict[Annotated[str, Field(max_length=200)], Answer] = Field({}, max_length=50)  # to "What is the status (Done or In progress)?", the same way
     check_ai: bool = True
 
     _day = field_validator("day")(near_today)
@@ -588,7 +589,7 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
         settings = Settings(body.day, reviewer, body.first_section, body.done_hours, body.plan_hours, repo, body.greeting or GREETING)
         notes = "\n".join([body.notes.rstrip(), *[answer.strip() for answer in body.answers if answer.strip()]])
         try:
-            draft = extract(notes, day=body.day, first_section=body.first_section, titles=body.titles)
+            draft = extract(notes, day=body.day, first_section=body.first_section, titles=body.titles, done_statuses=body.done_statuses)
         except WriterError as e:
             raise HTTPException(422, str(e)) from e
         text = render(draft, settings, Layout(**data["layout"]))
@@ -683,10 +684,11 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
             " from reports join users using (email) where team_id = %s and day = %s order by users.name, email",
             (team_id, day),
         )
+        # not the person reading: they know whether they've written theirs
         missing = conn.execute(
-            "select email, name, role from members join users using (email) where team_id = %s"
+            "select email, name, role from members join users using (email) where team_id = %s and email <> %s"
             " and email not in (select email from reports where team_id = %s and day = %s) order by name, email",
-            (team_id, team_id, day),
+            (team_id, user["email"], team_id, day),
         )
         days = conn.execute("select day, count(*) as reports from reports where team_id = %s group by day order by day desc limit %s", (team_id, REPORT_DAYS))
         return {

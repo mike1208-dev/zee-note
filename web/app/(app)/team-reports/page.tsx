@@ -92,7 +92,7 @@ function TeamReports() {
                 <div className="card empty">
                   <span className="icon-ring"><Icon name="reports" size={20} /></span>
                   <b>No reports for this day yet</b>
-                  <span className="small">A report shows here once its writer copies it for Slack.</span>
+                  <span className="small">A report shows here once its writer saves it.</span>
                 </div>
               ) : (
                 <ul className="card flush report-list">
