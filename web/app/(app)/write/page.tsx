@@ -6,7 +6,7 @@ import { api, type Checked, type Layout, type MySettings, type RuleResult, type 
 import { copyReport } from "@/lib/copy";
 import { draftKey, loadDraft, removeDraft, saveDraft, today } from "@/lib/drafts";
 import { useSession } from "@/lib/session";
-import { Questions, answersAsNotes } from "@/components/Questions";
+import { Questions, answersAsNotes, titlesOf } from "@/components/Questions";
 import { RuleList } from "@/components/RuleList";
 import { Waiting, WaitingLine } from "@/components/Waiting";
 import { Icon } from "@/components/Icon";
@@ -188,10 +188,11 @@ export default function WritePage() {
     setFailed(step);
   }
 
-  async function writeReport(answered: string[], check_ai: boolean) {
+  // titles: the answers to "What is the title of", which the API gives to their tasks itself
+  async function writeReport(answered: string[], titles: Record<string, string>, check_ai: boolean) {
     const number = (value: string) => (value === "" ? null : Number(value));
     return api<Written>("/reports/write", {
-      body: { team_id: team!.id, notes, answers: answered, day, first_section: firstSection, done_hours: number(hours[0]), plan_hours: number(hours[1]), ...mine, check_ai },
+      body: { team_id: team!.id, notes, answers: answered, titles, day, first_section: firstSection, done_hours: number(hours[0]), plan_hours: number(hours[1]), ...mine, check_ai },
       timeout: AI_TIMEOUT,
     });
   }
@@ -207,11 +208,13 @@ export default function WritePage() {
     setChecked(null);
     const forTeam = team!.id;
     try {
-      const result = await writeReport([], true);
+      const result = await writeReport([], {}, true);
       if (teamNow.current !== forTeam) return;
       if (JSON.stringify(result.asks) !== JSON.stringify(asked?.asks)) setAnswers({}); // the same questions keep their answers
-      setAsked(result.points.length ? result : null);
-      if (!result.points.length) show(result);
+      // only the rules' hints, with nothing to answer: the report is ready, and its rule list says what they are
+      const toAnswer = result.asks.some((ask) => !ask.hint);
+      setAsked(toAnswer ? result : null);
+      if (!toAnswer) show(result);
       else
         setTimeout(() => {
           const card = document.getElementById("questions");
@@ -234,7 +237,7 @@ export default function WritePage() {
     setChecked(null);
     const forTeam = team!.id;
     try {
-      const result = await writeReport(answersAsNotes(asked!.asks, answers), false);
+      const result = await writeReport(answersAsNotes(asked!.asks, answers), titlesOf(asked!.asks, answers), false);
       if (teamNow.current === forTeam) show(withEarlierRules(result, asked!));
     } catch (e) {
       if (teamNow.current === forTeam) fail("writing", e as Error);
@@ -358,12 +361,16 @@ export default function WritePage() {
                   </button>
                   <span className="faint small">{notes.length.toLocaleString("en-US")} / 8,000</span>
                 </div>
-                <button className="btn main" disabled={writing || !notes.trim()}>
+                <button className="btn main" disabled={writing || !notes.trim()} aria-describedby="check-notes-does">
                   {busy === "checking" ? "Checking…" : <>Check notes <Icon name="arrow" size={14} /></>}
                 </button>
               </div>
             </section>
-            <p className="hint" style={{ marginTop: -10 }}>
+            {/* the button does more than its name says: it also writes the report when nothing is missing */}
+            <p id="check-notes-does" className="hint" style={{ marginTop: -10 }}>
+              <Icon name="file" size={13} /> Check notes reads your notes and asks about anything missing. With nothing to ask, it writes the report right away.
+            </p>
+            <p className="hint" style={{ marginTop: -14 }}>
               <Icon name="lock" size={13} /> Don&apos;t write keys or passwords: your notes are sent to an AI service.
             </p>
 
@@ -411,7 +418,7 @@ export default function WritePage() {
                   <span className="icon-ring"><Icon name="file" size={20} /></span>
                   <b>{asked ? "Answer the questions first" : "Your report shows up here"}</b>
                   <span className="small">
-                    {asked ? <>Then click <b>Write report</b>.</> : <>Write your notes and click <b>Check notes</b>. ZeeNote asks about anything missing first.</>}
+                    {asked ? <>Then click <b>Write report</b>.</> : <>Write your notes and click <b>Check notes</b>. ZeeNote asks about anything missing first, or writes the report right away.</>}
                   </span>
                   {!asked && !notes.trim() && (
                     <button type="button" className="btn sm accent" style={{ marginTop: 10 }} onClick={() => setNotes(SAMPLE)}>
@@ -505,7 +512,7 @@ export default function WritePage() {
                 {(["done", "plan"] as const).map((name, i) => (
                   <label key={name}>
                     <span>{i === 0 ? firstSection : "Today"} (hours)</span>
-                    <input {...field(name)} type="number" min={0} max={24} step={0.5} value={hours[i]} disabled={writing}
+                    <input {...field(name)} type="number" inputMode="decimal" min={0} max={24} step={0.5} value={hours[i]} disabled={writing}
                       onChange={(event) => { setHours(i === 0 ? [event.target.value, hours[1]] : [hours[0], event.target.value]); clear(name); }} />
                     {problem(name)}
                   </label>

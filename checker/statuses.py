@@ -123,6 +123,13 @@ def _evidence(found) -> Evidence:
     return Evidence({status for _, status, denied in found if not denied}, {status for _, status, denied in found if denied})
 
 
+# A word that only says when, before the numbers, so "yesterday issue 95, 96, 97 - done" is still one list waiting for
+# "done". After them it stays: "issue 95 tomorrow, 96 done" doesn't make 95 done
+# Only past and present ones: work planned for later has no status yet, so "tomorrow issue 95, issue 96 merged" doesn't
+# make 95 merged
+DAY_WORDS = re.compile(r"(?i)^\W*(?:(?:yesterday|today|this (?:morning|afternoon|evening|week)|last week|(?:the )?weekend)\b|昨日|今日)")
+
+
 def by_number(notes: str) -> dict[str, Evidence]:
     """
     The statuses the notes give to each PR or issue number.
@@ -136,7 +143,7 @@ def by_number(notes: str) -> dict[str, Evidence]:
             found = _find(clause)
             for item in numbers:
                 result.setdefault(item.number, Evidence())
-            if numbers and not found and not re.search(r"[^\W\d_]", re.sub(PREFIX, "", clause, flags=re.IGNORECASE)):
+            if numbers and not found and not re.search(r"[^\W\d_]", DAY_WORDS.sub("", re.sub(PREFIX, "", clause, flags=re.IGNORECASE))):
                 waiting += [item.number for item in numbers]  # "PR 101, 102 merged"
             elif numbers:
                 groups: list[list[Mention]] = []

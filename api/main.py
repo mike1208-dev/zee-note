@@ -39,6 +39,8 @@ from checker.writer import GREETING, UNUSED_RULES, Draft, Layout, Settings, Task
 REPO = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+")
 SESSION_DAYS = 14  # a sign-in lasts this long
 REPORT_DAYS = 14  # the newest days with reports that Team reports offers as buttons
+# "3 rules not checked. …" from points_to_check (checker/points.py): rules that didn't fail, only couldn't be checked
+NOT_CHECKED = re.compile(r"\d+ rules? not checked\.")
 MOST_TRIES, LOCK_SECONDS = 10, 15 * 60  # wrong passwords for one email before it waits
 # The proxies in front of the API that add the address they got the request from to X-Forwarded-For: 1 on Render, 2 with
 # the web app on Cloudflare in front of it. 0 (on this computer) trusts no header, as anyone can send one
@@ -129,6 +131,7 @@ class WriteIn(In):
     repo: str = Field("", max_length=200)
     greeting: str = Field("", max_length=300)
     answers: list[Answer] = Field([], max_length=50)  # to the questions about the notes, written as notes
+    titles: dict[Annotated[str, Field(max_length=200)], Answer] = Field({}, max_length=50)  # to "What is the title of", by its item: code gives each to its task
     check_ai: bool = True
 
     _day = field_validator("day")(near_today)
@@ -396,7 +399,9 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
         return {
             **markup(text),
             "points": points,
-            "asks": [split_point(point) for point in points],  # each item of a question, to answer on its own
+            # each item of a question, to answer on its own. A failed rule is a hint: there's nothing to answer. So are
+            # the rules that couldn't be checked, which didn't fail: skipped, so the page says them apart
+            "asks": [{**split_point(point), "hint": point not in questions, "skipped": point not in questions and bool(NOT_CHECKED.match(point))} for point in points],
             # with the reason and the text it's about, so the page can say what to fix
             "rules": [
                 {"id": result.rule_id, "title": result.title, "status": result.status, "message": result.message, "where": result.where}
@@ -583,7 +588,7 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
         settings = Settings(body.day, reviewer, body.first_section, body.done_hours, body.plan_hours, repo, body.greeting or GREETING)
         notes = "\n".join([body.notes.rstrip(), *[answer.strip() for answer in body.answers if answer.strip()]])
         try:
-            draft = extract(notes, day=body.day, first_section=body.first_section)
+            draft = extract(notes, day=body.day, first_section=body.first_section, titles=body.titles)
         except WriterError as e:
             raise HTTPException(422, str(e)) from e
         text = render(draft, settings, Layout(**data["layout"]))
@@ -591,7 +596,7 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
         known = [term for rule in data["rules"] if rule.get("enabled", True) for term in rule.get("known_terms") or []]
         if terms := unknown_terms(draft, known):
             questions.append("A reader who isn't technical may not know: " + ", ".join(terms))
-        result = {"notes": notes, "day": body.day.isoformat(), "text": text, "questions": questions, **checked(text, data, questions, body.check_ai, edited=False)}
+        result = {"notes": draft.notes or notes, "day": body.day.isoformat(), "text": text, "questions": questions, **checked(text, data, questions, body.check_ai, edited=False)}
         with app.state.pool.connection() as conn:
             conn.execute(
                 "insert into settings (email, team_id, data) values (%s, %s, %s) on conflict (email, team_id) do update set data = excluded.data",

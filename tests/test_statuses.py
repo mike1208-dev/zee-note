@@ -101,3 +101,22 @@ def test_numbers_right_after_japanese_text_are_found():
     found = {(item.number, item.kind) for item in mentions("昨日PR12をマージした、issue15も対応中")}
     assert {("12", "pr"), ("15", "issue")} <= found
     assert check("Merged", ["12"], "", "昨日PR12をマージした") == "ok"
+
+
+@pytest.mark.parametrize(
+    "notes, expected",
+    [
+        # a word that only says when doesn't cut the first number off the list
+        ("yesterday issue 95, 96, 97 - done", {"95": {"Done"}, "96": {"Done"}, "97": {"Done"}}),
+        ("today: pr 101, 102 merged", {"101": {"Merged"}, "102": {"Merged"}}),
+        ("issue 95, 96, 97 - done", {"95": {"Done"}, "96": {"Done"}, "97": {"Done"}}),
+        # a word about the work still keeps it apart
+        ("worked on issue 95, 96 merged", {"95": set(), "96": {"Merged"}}),
+        # and so does a day after the number: 95 is for tomorrow, not done
+        ("issue 95 tomorrow, 96 done", {"95": set(), "96": {"Done"}}),
+        # and a day ahead before it: work planned for later has no status yet
+        ("tomorrow issue 95, issue 96 merged", {"95": set(), "96": {"Merged"}}),
+    ],
+)
+def test_a_status_after_a_list_counts_for_each_number(notes, expected):
+    assert {number: evidence.said for number, evidence in by_number(notes).items()} == expected

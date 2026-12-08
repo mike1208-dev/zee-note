@@ -730,3 +730,81 @@ def test_usual_notes_about_passwords_or_links_still_go_to_the_ai(notes):
     client = FakeClient()
     extract("fixed the login page. " + notes, client=client, day=date(2026, 11, 25))
     assert client.calls
+
+
+NO_TITLES = {"done": [{"task": "", "issue": "96", "status": "Done", "refs": []}, {"task": "", "issue": "98", "status": "Done", "refs": []}], "plans": []}
+
+
+def test_title_answers_go_to_their_own_tasks():
+    notes = "yesterday issue 96, 98 - done. no blockers"
+    draft = extract(notes, client=FakeClient({**ANSWER, **NO_TITLES}), day=date(2026, 11, 25), titles={"issue-96": "Fix the login page", "issue-98": "123"})
+    titles = {item.issue: item.task for item in draft.done}
+    assert titles == {"96": "Fix the login page", "98": ""}  # "123" can't be a title, so 98 is still asked about
+    assert any(question.startswith("What is the title of:") and "issue-98" in question and "issue-96" not in question for question in draft.questions)
+    assert "Title of issue-96: Fix the login page" in draft.notes and "123" not in draft.notes  # kept with the report's notes
+
+
+def test_a_title_for_a_pr_reaches_it_when_the_ai_calls_it_an_issue():
+    # the question showed "PR #102", as the notes call it, but the AI gives it as issue 102 again
+    answer = {**ANSWER, "done": [{"task": "", "issue": "102", "status": "Merged", "refs": []}], "plans": []}
+    draft = extract("yesterday pr 102 merged. no blockers", client=FakeClient(answer), day=date(2026, 11, 25), titles={"PR #102": "Fix login", "issue-7": "Not a task here"})
+    assert [item.task for item in draft.done] == ["Fix login"]
+    assert not any(question.startswith("What is the title of:") for question in draft.questions)
+    assert "Title of issue-7: Not a task here" in draft.notes  # matching no task, it's still kept, never dropped
+
+
+@pytest.mark.parametrize("titles", [{"issue-96": "gsk_" + "x" * 24}, {"password: hunter2-secret": "Fix login"}])
+def test_a_title_with_a_key_or_password_is_refused(titles):
+    # the answers go into the report and the saved notes, so they're checked as the notes are, the items too
+    with pytest.raises(WriterError, match="may contain a key or password"):
+        extract("yesterday worked on issue 96. no blockers", client=FakeClient(ANSWER), day=date(2026, 11, 25), titles=titles)
+
+
+def test_a_title_answer_wins_over_one_the_ai_made_up_this_time():
+    # asked "What is the title of: issue-96", but on Write report the AI gives issue 96 a title of its own
+    answer = {**ANSWER, "done": [{"task": "Issue 96 work", "issue": "96", "status": "", "refs": []}], "plans": []}
+    draft = extract("yesterday worked on issue 96. no blockers", client=FakeClient(answer), day=date(2026, 11, 25), titles={"issue-96": "Fix login redirect"})
+    assert draft.done[0].task == "Fix login redirect" and "Title of issue-96: Fix login redirect" in draft.notes
+
+
+def test_a_title_isnt_a_status_from_the_notes():
+    answer = {**ANSWER, "done": [{"task": "", "issue": "96", "status": "In progress", "refs": []}], "plans": []}
+    draft = extract("yesterday issue 96 in progress. no blockers", client=FakeClient(answer), day=date(2026, 11, 25), titles={"issue-96": "Close stale sessions"})
+    assert draft.done[0].task == "Close stale sessions" and draft.done[0].status == "In progress"
+    assert not any("both that this is finished" in question for question in draft.questions)
+
+
+@pytest.mark.parametrize(
+    "title, problem",
+    [
+        ("123", "in words"),
+        ("#42", "in words"),
+        ("what is the title of this pr", "not a question"),
+        ("Is it done?", "not a question"),
+        ("Fix the login page", ""),
+        ("v2 release", ""),
+        ("How-to guide for onboarding", ""),
+        ("Where clause fix in search", ""),
+        ("What is new banner", ""),
+        ("Who is online widget", ""),
+        ("How do I reset my password", "not a question"),
+        ("これは何ですか？", "not a question"),  # a Japanese question, with the full-width mark
+    ],
+)
+def test_an_answer_that_cant_be_a_title(title, problem):
+    from checker.writer import title_problem
+
+    assert (problem in title_problem(title)) if problem else title_problem(title) == ""
+
+
+def test_a_rule_about_a_part_still_to_fill_in_isnt_a_point_of_its_own():
+    from checker.points import points_to_check
+    from checker.result import CheckResult
+
+    placeholder = CheckResult(rule_id="concrete_tasks", title="Concrete tasks", status="FAIL", where='"[add the title]"', message="Vague placeholders.")
+    other = CheckResult(rule_id="clear_and_short", title="Clear and short", status="FAIL", message="Too long")
+    questions = ["What is the title of: issue-96"]
+    assert points_to_check(questions, [placeholder, other], edited=False) == [*questions, "Clear and short: Too long"]
+    assert points_to_check([], [placeholder], edited=False) == ["Concrete tasks: Vague placeholders. \"[add the title]\""]  # nothing open asks for it
+    blockers = CheckResult(rule_id="real_blockers", title="Real blockers", status="FAIL", where='"[add your blockers, or None]"', message="No blockers.")
+    assert points_to_check(questions, [blockers], edited=True) == [*questions, "Real blockers: No blockers. \"[add your blockers, or None]\""]  # asked about a title only
