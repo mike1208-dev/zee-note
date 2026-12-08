@@ -255,7 +255,7 @@ details summary { cursor: pointer; }
 .btn.accent:hover { background: var(--main-soft); border-color: var(--main); }
 .theme { display: grid; grid-template-columns: repeat(3, 1fr); margin: 8px 0 6px; }
 .theme button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 4px 0; }
-.question-list { max-height: min(440px, 55vh); overflow-y: auto; overscroll-behavior: contain; }
+.question-list { max-height: min(440px, 55vh); overflow-y: auto; }
 .question-list:focus { outline: none; }
 /* a field with a button inside it, such as the password's show button */
 .with-button { position: relative; display: block; }
