@@ -633,6 +633,38 @@ def test_no_rules_on_isnt_all_passed_and_an_empty_greeting_gets_the_usual_one(cl
     assert result["summary"] == "No rules checked" and "Good morning" in result["text"]
 
 
+def test_managers_and_the_owner_read_their_teams_reports_for_a_day(client):
+    mike, lina, illia, dan, yuki, nora = (sign_in(client, who) for who in ("mike", "lina", "illia", "dan", "yuki", "nora"))
+    cova = team_id(client, mike, "Cova Team")
+    earlier = date.fromordinal(date.today().toordinal() - 3).isoformat()
+    client.post("/api/reports", headers=mike, json={"team_id": cova, "day": DAY, "notes": "mike's own notes", "text": "- **Today** fixed the login page"})
+    client.post("/api/reports", headers=lina, json={"team_id": cova, "day": earlier, "text": "- **Today** older"})
+    for reader in (illia, dan):  # the team's manager, and the company's owner
+        data = client.get(f"/api/teams/{cova}/reports", headers=reader, params={"day": DAY}).json()
+        assert [(row["name"], row["text"]) for row in data["reports"]] == [("Mike", "- **Today** fixed the login page")]
+        assert [person["name"] for person in data["missing"]] == ["Illia", "Lina"]  # who has none for that day
+        assert [(row["day"], row["reports"]) for row in data["days"]] == [(DAY, 1), (earlier, 1)]  # newest day first
+    assert client.get(f"/api/teams/{cova}/reports", headers=illia, params={"day": earlier}).json()["missing"][0]["name"] == "Illia"
+    assert client.get(f"/api/teams/{cova}/reports", headers=mike, params={"day": DAY}).status_code == 403  # a member sees only their own
+    assert client.get(f"/api/teams/{cova}/reports", headers=yuki, params={"day": DAY}).status_code == 403  # another team's manager
+    assert client.get(f"/api/teams/{cova}/reports", headers=nora, params={"day": DAY}).status_code == 404  # another company's team
+
+
+def test_a_teams_report_opens_read_only_for_its_manager(client):
+    mike, lina, illia, dan, yuki, nora = (sign_in(client, who) for who in ("mike", "lina", "illia", "dan", "yuki", "nora"))
+    cova = team_id(client, mike, "Cova Team")
+    report = client.post("/api/reports", headers=mike, json={"team_id": cova, "day": DAY, "notes": "mike's own notes", "text": "- **Today**"}).json()["id"]
+    own = client.get(f"/api/reports/{report}", headers=mike).json()
+    assert own["mine"] and own["notes"] == "mike's own notes" and own["author"] == "Mike"
+    for reader in (illia, dan):
+        seen = client.get(f"/api/reports/{report}", headers=reader).json()
+        assert not seen["mine"] and seen["author"] == "Mike" and seen["notes"] == "" and "<strong>Today</strong>" in seen["html"]  # not his notes
+        assert client.delete(f"/api/reports/{report}", headers=reader).status_code == 404  # read-only
+    for other in (lina, yuki, nora):  # in the team but not its manager, another team's manager, another company
+        assert client.get(f"/api/reports/{report}", headers=other).status_code == 404
+    assert client.get("/api/reports", headers=illia).json() == []  # My reports stays their own
+
+
 def test_failed_rules_are_hints_and_titles_reach_the_writer(client, monkeypatch):
     seen = {}
 

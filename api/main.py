@@ -38,6 +38,7 @@ from checker.writer import GREETING, UNUSED_RULES, Draft, Layout, Settings, Task
 
 REPO = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+")
 SESSION_DAYS = 14  # a sign-in lasts this long
+REPORT_DAYS = 14  # the newest days with reports that Team reports offers as buttons
 # "3 rules not checked. …" from points_to_check (checker/points.py): rules that didn't fail, only couldn't be checked
 NOT_CHECKED = re.compile(r"\d+ rules? not checked\.")
 MOST_TRIES, LOCK_SECONDS = 10, 15 * 60  # wrong passwords for one email before it waits
@@ -649,16 +650,51 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
         )
         return [dict(row) for row in rows]
 
+    def reads_team(conn, user, team_id: int) -> None:
+        if team_role(conn, user, team_id) not in ("Owner", "Manager"):
+            raise HTTPException(403, "Only the team's managers and the company's owner see the team's reports.")
+
     @app.get("/api/reports/{report_id}")
     def one_report(report_id: int, user=Depends(signed_in), conn: psycopg.Connection = Database):
+        """
+        A person's own report, or one of a team they manage (or of their company, for the owner), read-only. Someone
+        else's notes stay theirs: the report is what they wrote for the manager.
+        """
         row = conn.execute(
-            "select reports.id, email, team_id, day, notes, text, " + UTC_TIME.format("reports.created_at") + " as created_at, teams.name as team"
-            " from reports join teams on teams.id = team_id where reports.id = %s and email = %s",
-            (report_id, user["email"]),
+            "select reports.id, email, users.name as author, team_id, day, notes, text, " + UTC_TIME.format("reports.created_at") + " as created_at,"
+            " teams.name as team, teams.company_id from reports join teams on teams.id = team_id join users using (email) where reports.id = %s",
+            (report_id,),
         ).fetchone()
-        if not row:
-            raise HTTPException(404, "This report doesn't exist.")
-        return {**dict(row), **markup(row["text"])}
+        mine = bool(row) and row["email"] == user["email"]
+        if not mine and (not row or row["company_id"] != user["company_id"] or team_role(conn, user, row["team_id"]) not in ("Owner", "Manager")):
+            raise HTTPException(404, "This report doesn't exist.")  # nothing shows that someone else's is there
+        report = {key: value for key, value in dict(row).items() if key != "company_id"}
+        return {**report, "notes": row["notes"] if mine else "", "mine": mine, **markup(row["text"])}
+
+    @app.get("/api/teams/{team_id}/reports")
+    def team_reports(team_id: int, day: date, user=Depends(signed_in), conn: psycopg.Connection = Database):
+        """
+        A team's reports for one day, for its managers and the company's owner, with who in the team has none yet, and the
+        last days that have reports, newest first.
+        """
+        reads_team(conn, user, team_id)
+        reports = conn.execute(
+            "select reports.id, email, users.name, substr(text, 1, 300) as text, " + UTC_TIME.format("reports.created_at") + " as created_at"
+            " from reports join users using (email) where team_id = %s and day = %s order by users.name, email",
+            (team_id, day),
+        )
+        missing = conn.execute(
+            "select email, name, role from members join users using (email) where team_id = %s"
+            " and email not in (select email from reports where team_id = %s and day = %s) order by name, email",
+            (team_id, team_id, day),
+        )
+        days = conn.execute("select day, count(*) as reports from reports where team_id = %s group by day order by day desc limit %s", (team_id, REPORT_DAYS))
+        return {
+            "day": day.isoformat(),
+            "reports": [dict(row) for row in reports],
+            "missing": [dict(row) for row in missing],
+            "days": [{"day": row["day"].isoformat(), "reports": row["reports"]} for row in days],
+        }
 
     @app.delete("/api/reports/{report_id}")
     def delete_report(report_id: int, user=Depends(signed_in), conn: psycopg.Connection = Database):
