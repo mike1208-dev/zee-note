@@ -145,7 +145,7 @@ export function Questions({ asks, answers, onAnswer, open, disabled, writing, on
         <span className="faint small">{count === 0 ? "Nothing to answer." : "Your answers are added to your notes."}</span>
         {writing ? (
           <button type="button" className="btn" onClick={onStop}>
-            <span className="spinner sm" aria-hidden="true" /> Writing… Stop
+            <Icon name="stop" size={12} /> Stop
           </button>
         ) : (
           <button type="button" className="btn main" onClick={write} disabled={disabled}>

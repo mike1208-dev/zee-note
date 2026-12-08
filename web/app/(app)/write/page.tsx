@@ -408,13 +408,15 @@ export default function WritePage() {
                   </button>
                   <span className="faint small">{notes.length.toLocaleString("en-US")} / 8,000</span>
                 </div>
-                {/* while checking, the same place stops it */}
+                {/* while checking, the same place stops it. Only "Stop": the report card below shows that it's checking.
+                    Two buttons with their own keys, never one that changes: the click on Stop ends the check, the page
+                    draws Check notes again before the click is done, and the browser would take it as a submit */}
                 {busy === "checking" ? (
-                  <button type="button" className="btn" onClick={stop}>
-                    <span className="spinner sm" aria-hidden="true" /> Checking… Stop
+                  <button key="stop" type="button" className="btn" onClick={(event) => { event.preventDefault(); stop(); }}>
+                    <Icon name="stop" size={12} /> Stop
                   </button>
                 ) : (
-                  <button className="btn main" disabled={writing || !notes.trim()} aria-describedby="check-notes-does">
+                  <button key="check" className="btn main" disabled={writing || !notes.trim()} aria-describedby="check-notes-does">
                     Check notes <Icon name="arrow" size={14} />
                   </button>
                 )}
@@ -428,9 +430,8 @@ export default function WritePage() {
               <Icon name="lock" size={13} /> Don&apos;t write keys or passwords: your notes are sent to an AI service.
             </p>
 
-            {/* the notes stay editable: Check notes again asks again. While it does, the questions of the last check are
-                hidden, as they may not fit the new notes; Stop brings them back */}
-            {asked && busy !== "checking" && (
+            {/* the notes stay editable: Check notes again asks again */}
+            {asked && (
               <Questions asks={asked.asks} answers={answers} onAnswer={(key, value) => setAnswers({ ...answers, [key]: value })} open={checked?.asks ?? null}
                 disabled={writing} writing={busy === "writing"} onWrite={writeWithAnswers} onStop={stop} />
             )}
@@ -529,7 +530,7 @@ export default function WritePage() {
                     <div className="row">
                       {edited && (
                         <button type="button" className="btn" onClick={checking ? stop : checkAgain}>
-                          {checking ? <><span className="spinner sm" aria-hidden="true" /> Checking… Stop</> : <><Icon name="refresh" size={14} /> Check again</>}
+                          {checking ? <><Icon name="stop" size={12} /> Stop</> : <><Icon name="refresh" size={14} /> Check again</>}
                         </button>
                       )}
                       <button type="button" className="btn" onClick={save} disabled={saving || text === savedText}>
