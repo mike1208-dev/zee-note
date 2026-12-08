@@ -403,6 +403,38 @@ def _has_verb(task: str, notes: str) -> bool:
     return any(word.startswith(tuple(starts)) for word in re.findall(r"[a-z]+", notes.lower())) or bool(statuses.same_words(verb, notes))
 
 
+LABEL_WORDS = r"(?:feat|fix|chore|bug|test|refactor|docs)"
+
+
+def own_title(issue: str, notes: str) -> str:
+    """
+    What the notes themselves say about an issue, without its number, label, PR and status: "issue 96 feat send an email
+    when the password is reset, pr 101 in review" gives "Send an email when the password is reset". "" when they say too
+    little to be a title.
+    """
+    words = "|".join(re.escape(word.lower()) for word in sorted(statuses.WORDS, key=len, reverse=True))
+    # each place the notes name it, as "issue 95, 96 - done" may come before the line that says what 95 is
+    for match in re.finditer(rf"(?i)(?:\bissue[\s-]*#?|#)\s*{issue}\b[^\S\n]*[:–―-]?[^\S\n]*(?:\[?{LABEL_WORDS}\]?\b[^\S\n]*)?([^,;\n]*)", notes):
+        text = re.split(r"(?i)\s+(?:-|–|―)\s+|\s+\(?(?:pr|pull request)[\s-]*#?\d+|\s+https?://", match[1])[0]
+        text = re.sub(rf"(?i)\W*\b(?:{words})\W*$", "", text).strip(" .:-")
+        if len(re.findall(r"[^\W\d_]+", text)) >= 2:
+            return text[:1].upper() + text[1:]
+    return ""
+
+
+def _changed_forms(text: str, notes: str) -> set[str]:
+    """
+    The words of the text that are another form of a word in the notes: "resets" when the notes say "reset". A word the
+    notes don't have at all, such as "Work" at the start of a plan, isn't one.
+    """
+    have = set(re.findall(r"[a-z']+", notes.lower()))
+    return {
+        word
+        for word in re.findall(r"[a-z']+", text.lower())
+        if word not in have and any(len(other) >= 4 and other != word and (word.startswith(other) or other.startswith(word)) for other in have)
+    }
+
+
 def day_hours(notes: str, first_section: str) -> dict[str, list[float]]:
     """
     The hours the notes give after "yesterday" (or "weekend") and "today".
@@ -671,6 +703,11 @@ def check_facts(
     if draft.blockers:
         draft.no_blockers = False
 
+    # An issue's title in the person's own words: the AI sometimes rewrites it, and breaks it ("Email sent when the password
+    # is resets" for "send an email when the password is reset"). Its own wording is kept when the AI changed a word's form
+    for item in tasks:
+        if item.issue and item.task and not _is_japanese(notes) and _changed_forms(item.task, worded) and (own := own_title(item.issue, notes)):
+            item.task = own
     texts = [*(text for item in tasks for text in (item.task, item.purpose)), *draft.blockers, *draft.others, draft.overall]
     doubtful = []
     for line in filter(None, texts):

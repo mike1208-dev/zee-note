@@ -440,7 +440,7 @@ export default function WritePage() {
                   {!asked && checked.points.length > 0 && (
                     <div className="card-body" style={{ paddingBottom: 0 }}>
                       <div className="notice">
-                        <b>{checked.points.length} point{checked.points.length === 1 ? " is" : "s are"} still open.</b> Fix them in Edit, or copy and save it as it is.
+                        <b>{checked.points.length} point{checked.points.length === 1 ? " is" : "s are"} still open.</b> Fix {checked.points.length === 1 ? "it" : "them"} in Edit, or copy and save it as it is.
                         <ul className="points">
                           {checked.points.map((point) => <li key={point}>{point}</li>)}
                         </ul>

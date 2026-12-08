@@ -760,6 +760,36 @@ def test_a_title_with_a_key_or_password_is_refused(titles):
         extract("yesterday worked on issue 96. no blockers", client=FakeClient(ANSWER), day=date(2026, 11, 25), titles=titles)
 
 
+NOTES_96 = "issue 95 fix booking list shows the wrong date, pr 102 merged\nissue 96 feat send an email when the password is reset, pr 101 in review\nno blockers"
+
+
+def test_an_issue_keeps_its_title_in_the_persons_own_words():
+    # the AI rewrote it and broke it: "resets" for the notes' "reset"
+    answer = {**ANSWER, "done": [
+        {"task": "Booking list shows the wrong date", "issue": "95", "label": "FIX", "status": "", "refs": [{"ref": "PR #102", "status": "Merged"}]},
+        {"task": "Email sent when the password is resets", "issue": "96", "label": "FEAT", "status": "", "refs": [{"ref": "PR #101", "status": "In review"}]},
+    ], "plans": []}
+    draft = extract(NOTES_96, client=FakeClient(answer), day=date(2026, 11, 25))
+    assert [item.task for item in draft.done] == ["Booking list shows the wrong date", "Send an email when the password is reset"]
+
+
+def test_an_issue_title_in_the_notes_own_words_stays_as_the_ai_wrote_it():
+    answer = {**ANSWER, "done": [{"task": "Booking list shows the wrong date", "issue": "95", "label": "FIX", "status": "", "refs": [{"ref": "PR #102", "status": "Merged"}]}], "plans": []}
+    draft = extract(NOTES_96, client=FakeClient(answer), day=date(2026, 11, 25))
+    assert draft.done[0].task == "Booking list shows the wrong date"
+
+
+@pytest.mark.parametrize(
+    "issue, title",
+    [("95", "Booking list shows the wrong date"), ("96", "Send an email when the password is reset"), ("98", "Improve the search page"), ("97", ""), ("99", "")],
+)
+def test_own_title_finds_what_the_notes_say_about_an_issue(issue, title):
+    from checker.writer import own_title
+
+    notes = "yesterday issue 95, 96, 97 - done\n" + NOTES_96 + "\nissue-98: improve the search page - in progress"
+    assert own_title(issue, notes) == title
+
+
 def test_a_status_answer_stays_with_its_task():
     # the AI put the task among the notes this time; the answer brings it back, and is never a note of its own
     answer = {**ANSWER, "done": [{"task": "Fix the login page", "issue": "95", "status": "Done", "refs": []}], "plans": [], "others": ["Practiced the project presentation", "In progress"]}
