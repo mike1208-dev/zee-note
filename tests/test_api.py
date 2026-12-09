@@ -2,7 +2,7 @@ import json
 import os
 import sys
 import uuid
-from datetime import date
+from datetime import date, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -274,6 +274,37 @@ def test_only_team_people_write_and_the_owner_doesnt(client, no_ai):
     assert client.post("/api/reports/write", headers=leo, json=body).status_code == 403
     assert client.post("/api/reports/write", headers=sign_in(client, "dan"), json=body).status_code == 403
     assert client.post("/api/reports", headers=leo, json={"team_id": app_team, "day": DAY, "text": "x"}).status_code == 403
+
+
+def test_my_reports_come_a_page_at_a_time(client):
+    mike = sign_in(client, "mike")
+    app_team = team_id(client, mike, "Cova Team")
+    days = [(date.today() - timedelta(days=n)).isoformat() for n in range(35)]
+    for day in days:
+        client.post("/api/reports", headers=mike, json={"team_id": app_team, "day": day, "text": f"- **Today** {day}"})
+    first = client.get("/api/reports?limit=30", headers=mike).json()
+    assert [row["day"] for row in first] == days[:30]  # newest first
+    rest = client.get(f"/api/reports?limit=30&before={first[-1]['id']}", headers=mike).json()
+    assert [row["day"] for row in rest] == days[30:]
+    assert client.get(f"/api/reports?team_id={app_team}", headers=mike).json() == first  # 30 by default
+    assert client.get("/api/reports?limit=500", headers=mike).status_code == 422
+    other = client.get(f"/api/reports?before={first[0]['id']}", headers=sign_in(client, "lina"))
+    assert other.status_code == 404  # not her report
+
+
+def test_one_teams_reports_and_those_of_teams_i_left(client):
+    mike = sign_in(client, "mike")
+    cova, ai = team_id(client, mike, "Cova Team"), team_id(client, mike, "AI-Training Team")
+    commity = team_id(client, sign_in(client, "illia"), "Commity Team")
+    for team in (cova, ai):  # two teams on the same day: the page goes on by day and id
+        client.post("/api/reports", headers=mike, json={"team_id": team, "day": DAY, "text": "- **Today** x"})
+    with db.connect(client.app.state.database_url) as conn:  # a report of a team Mike isn't in any more
+        conn.execute("insert into reports (email, team_id, day, notes, text) values ('mike@zeenote.ai', %s, %s, '', 'old')", (commity, DAY))
+    mine = client.get(f"/api/reports?team_id={cova}", headers=mike).json()
+    assert sorted(row["team_id"] for row in mine) == sorted([cova, commity])  # not the AI-Training one
+    first = client.get("/api/reports?limit=1", headers=mike).json()
+    rest = client.get(f"/api/reports?limit=5&before={first[0]['id']}", headers=mike).json()
+    assert len(first) == 1 and len(rest) == 2 and first[0]["id"] not in {row["id"] for row in rest}
 
 
 def test_saved_reports_are_only_mine(client):
