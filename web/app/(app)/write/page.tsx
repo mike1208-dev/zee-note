@@ -6,7 +6,7 @@ import { api, STOPPED, type Checked, type Layout, type MySettings, type RuleResu
 import { copyReport } from "@/lib/copy";
 import { draftKey, loadDraft, removeDraft, saveDraft, today } from "@/lib/drafts";
 import { useSession } from "@/lib/session";
-import { Questions, answersAsNotes, doneStatusesOf, titlesOf } from "@/components/Questions";
+import { BY_ITEM, Questions, answersAsNotes, answersTo, doneStatusesOf, titlesOf } from "@/components/Questions";
 import { RuleList } from "@/components/RuleList";
 import { Waiting, WaitingLine } from "@/components/Waiting";
 import { Icon } from "@/components/Icon";
@@ -209,12 +209,11 @@ export default function WritePage() {
     setFailed(step);
   }
 
-  // titles and done_statuses: the answers to "What is the title of" and "What is the status", which the API gives to
-  // their tasks itself
-  async function writeReport(answered: string[], titles: Record<string, string>, check_ai: boolean, signal: AbortSignal, done_statuses: Record<string, string> = {}) {
+  // own: the answers the API gives to their tasks itself, by their item (titles, done_statuses, exact, issues, pulls)
+  async function writeReport(answered: string[], own: Record<string, Record<string, string>>, check_ai: boolean, signal: AbortSignal) {
     const number = (value: string) => (value === "" ? null : Number(value));
     return api<Written>("/reports/write", {
-      body: { team_id: team!.id, notes, answers: answered, titles, done_statuses, day, first_section: firstSection, done_hours: number(hours[0]), plan_hours: number(hours[1]), ...mine, check_ai },
+      body: { team_id: team!.id, notes, answers: answered, ...own, day, first_section: firstSection, done_hours: number(hours[0]), plan_hours: number(hours[1]), ...mine, check_ai },
       timeout: AI_TIMEOUT,
       signal,
     });
@@ -262,10 +261,16 @@ export default function WritePage() {
   async function writeWithAnswers() {
     if (!settingsOk()) return;
     const answered = answersAsNotes(asked!.asks, answers);
-    const titles = titlesOf(asked!.asks, answers);
-    const statuses = doneStatusesOf(asked!.asks, answers);
+    const asks = asked!.asks;
+    const own = {
+      titles: titlesOf(asks, answers),
+      done_statuses: doneStatusesOf(asks, answers),
+      exact: answersTo(BY_ITEM.exact, asks, answers),
+      issues: answersTo(BY_ITEM.issues, asks, answers),
+      pulls: answersTo(BY_ITEM.pulls, asks, answers),
+    };
     // no answers, and the same settings: the report Check notes wrote is the one, at once and without the AI
-    if (!answered.length && !Object.keys(titles).length && !Object.keys(statuses).length && askedWith.current === settingsNow()) {
+    if (!answered.length && Object.values(own).every((given) => !Object.keys(given).length) && askedWith.current === settingsNow()) {
       setError("");
       setFailed("");
       show(asked!);
@@ -280,7 +285,7 @@ export default function WritePage() {
     const forTeam = team!.id;
     const signal = startCall();
     try {
-      const result = await writeReport(answered, titles, false, signal, statuses);
+      const result = await writeReport(answered, own, false, signal);
       if (teamNow.current === forTeam) show(withEarlierRules(result, asked!));
     } catch (e) {
       if (stopped(e)) {
@@ -356,6 +361,8 @@ export default function WritePage() {
   }
 
   const edited = written !== null && text !== written.text;
+  // a rule skipped for the AI service's limit can run again after a minute, so Check again shows for it too
+  const limited = checked?.rules.some((rule) => rule.status === "SKIP" && /limit is reached/.test(rule.message ?? "")) ?? false;
   const toFill = /\[add (?:your tasks|your blockers, or None|the title)\]/.test(text);
   const step = written ? 3 : asked ? 2 : 1;
   const longDay = day ? new Date(`${day}T00:00`).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" }) : "";
@@ -537,7 +544,7 @@ export default function WritePage() {
                       <span className="select-chevron"><Icon name="chevron" size={14} /></span>
                     </button>
                     <div className="row">
-                      {edited && (
+                      {(edited || limited || checking) && (
                         <button type="button" className="btn" onClick={checking ? stop : checkAgain}>
                           {checking ? <><Icon name="stop" size={12} /> Stop</> : <><Icon name="refresh" size={14} /> Check again</>}
                         </button>

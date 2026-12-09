@@ -10,13 +10,20 @@ const rowsOf = (ask: Ask) => (ask.items.length ? ask.items : [""]);
 // A status is picked, so it's always a word the checker knows
 const CHOICES: Record<string, string[]> = {
   "What is the status (Done or In progress)?": ["Done", "In progress"],
-  "What is the status of the PR (for example Merged or In review)?": ["Merged", "In review", "Draft", "Open", "Closed"],
+  "What is the status of the PR (for example Merged or In review)?": ["Merged", "Approved", "In review", "Draft", "Open", "Closed"],
 };
 
 // Their answers go to the API on their own (titles, done_statuses), and code gives each to its task: as lines of the
 // notes, the AI could put one on another task or make it a note of its own
 const TITLE = "What is the title of:";
 const STATUS = "What is the status (Done or In progress)?";
+// the same for a vague task's clearer words, and the issue or PR of a task
+export const BY_ITEM = {
+  exact: "What exactly was done, or will be done?",
+  issues: ["Which issue is this PR for?", "Which issue is this for?"],
+  pulls: "Which PR is this issue for?",
+} as const;
+const OWN_WAY = new Set<string>([TITLE, STATUS, ...Object.values(BY_ITEM).flat()]);
 
 // Why an answer can't be a title, or "" when it can (as title_problem in checker/writer.py)
 export function titleProblem(title: string): string {
@@ -28,11 +35,11 @@ export function titleProblem(title: string): string {
 
 const problemOf = (ask: Ask, answer: string | undefined) => (ask.ask === TITLE && answer?.trim() ? titleProblem(answer) : "");
 
-// The answers written as notes, "item: answer". An empty box is skipped, and so are the titles, the statuses and the
-// rules' hints
+// The answers written as notes, "item: answer". An empty box is skipped, and so are the answers that go on their own
+// (titles, statuses, BY_ITEM) and the rules' hints
 export function answersAsNotes(asks: Ask[], answers: Record<string, string>): string[] {
   return asks.flatMap((ask, i) =>
-    ask.hint || ask.ask === TITLE || ask.ask === STATUS
+    ask.hint || OWN_WAY.has(ask.ask)
       ? []
       : rowsOf(ask).flatMap((item, j) => {
           const answer = answers[`${i}-${j}`]?.trim();
@@ -46,6 +53,19 @@ export function doneStatusesOf(asks: Ask[], answers: Record<string, string>): Re
   return Object.fromEntries(
     asks.flatMap((ask, i) =>
       ask.ask !== STATUS ? [] : ask.items.flatMap((item, j) => {
+        const answer = answers[`${i}-${j}`]?.trim();
+        return answer ? [[item, answer]] : [];
+      }),
+    ),
+  );
+}
+
+// The answers to one or more of the BY_ITEM questions, by their item, such as { "PR #140": "131" }
+export function answersTo(questions: string | readonly string[], asks: Ask[], answers: Record<string, string>): Record<string, string> {
+  const wanted = typeof questions === "string" ? [questions] : questions;
+  return Object.fromEntries(
+    asks.flatMap((ask, i) =>
+      !wanted.includes(ask.ask) ? [] : ask.items.flatMap((item, j) => {
         const answer = answers[`${i}-${j}`]?.trim();
         return answer ? [[item, answer]] : [];
       }),

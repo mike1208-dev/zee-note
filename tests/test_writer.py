@@ -71,7 +71,7 @@ blocker: the email service does not work on staging"""
     ]
     plans = [{"issue": "issue-1703", "label": "FIX", "task": "Signup page improvement"}]
     draft = write(notes, done=done, plans=plans, no_blockers=False, blockers=["The email service does not work on staging"])
-    assert draft.questions == []
+    assert draft.questions == ["Which issue is this for? Practiced explaining the project"]  # with Skip, as it may have none
     text = report(draft, reviewer="@Sam", done_hours=7.0, plan_hours=7.5, repo="https://github.com/acme/app/")
     assert text == """@Sam  
 Good morning. Please confirm the daily report. Thank you.
@@ -424,7 +424,7 @@ def test_japanese_notes_have_one_question_about_the_translation():
     done = [{"issue": "1210", "task": "Fixed the wrong date of the reservation list", "refs": [{"ref": "PR-1218", "status": "Merged"}]}]
     draft = write(notes, done=done)
     assert draft.done[0].ref_statuses == {"PR-1218": "Merged"} and draft.no_blockers
-    assert [q for q in draft.questions] == ["Check the translation. The app can't compare Japanese notes with the report."]
+    assert [q for q in draft.questions if not q.startswith("Which issue is this for?")] == ["Check the translation. The app can't compare Japanese notes with the report."]
 
 
 def test_double_escapes_are_undone():
@@ -505,6 +505,80 @@ def test_settings_that_differ_from_the_notes():
     assert [q.split(",")[0] for q in ask(other)] == ["Your notes name Lina as the reviewer", "Your notes say the report is for Nov 24"]
     assert not ask(write(NOTES + " @Sam check, Nov 25", reviewer="Sam", report_date="Nov 25")) and not ask(write(reviewer="Nobody"))
     assert "**Yesterday**\n" in report(write()) and "**Yesterday** (1 hour)" in report(write(), done_hours=1.0)
+
+
+def test_a_long_day_in_settings_is_asked_about():
+    draft = write("fixed the date bug, pr 102 merged. no blockers")  # notes without hours
+    ask = settings_questions(draft, Settings(date(2026, 11, 25), reviewer="Sam", done_hours=23.0, plan_hours=8.0))
+    assert ask == ["Settings say 23 hours for Yesterday, which is a long day. Is that right? If not, change it in Report settings."]
+    assert not settings_questions(draft, Settings(date(2026, 11, 25), reviewer="Sam", done_hours=12.0, plan_hours=8.0))
+
+
+def test_an_attended_meeting_isnt_asked_for_a_status():
+    answer = {**ANSWER, "done": [{"task": "Attended daily meeting", "issue": "", "status": "", "refs": []}], "plans": []}
+    draft = extract("yesterday: attended daily meeting. no blockers", client=FakeClient(answer), day=date(2026, 11, 25))
+    assert not any(question.startswith("What is the status") for question in draft.questions)
+
+
+def test_an_approved_pr_isnt_asked_for_a_status():
+    answer = {**ANSWER, "done": [{"task": "Reviewed and approved PR 145", "issue": "", "status": "", "refs": [{"ref": "PR #145", "status": ""}]}], "plans": []}
+    draft = extract("yesterday reviewed pr 145 and approved it. no blockers", client=FakeClient(answer), day=date(2026, 11, 25))
+    assert draft.done[0].ref_statuses == {"PR #145": "Approved"}
+    assert not any(question.startswith("What is the status") for question in draft.questions)
+
+
+NOTES_PR = "yesterday: issue 130 fix incorrect date format, completed\nissue 131 update footer design, completed\npr 140 merged\ntoday: issue 135 add export to CSV\nblocker: none"
+DONE_PR = [
+    {"task": "Fix incorrect date format", "issue": "130", "status": "Done", "refs": []},
+    {"task": "Update footer design", "issue": "131", "status": "Done", "refs": []},
+    {"task": "Merged PR 140", "issue": "", "status": "", "refs": [{"ref": "PR #140", "status": "Merged"}]},
+]
+
+
+def test_a_pr_without_an_issue_and_an_issue_without_a_pr_are_asked_about():
+    answer = {**ANSWER, "done": DONE_PR, "plans": [{"task": "Add export to CSV", "issue": "135"}]}
+    draft = extract(NOTES_PR, client=FakeClient(answer), day=date(2026, 11, 25))
+    assert "Which issue is this PR for? PR #140" in draft.questions
+    assert "Which PR is this issue for? issue-130; issue-131" in draft.questions  # only finished work: issue 135 is a plan
+
+
+def test_a_pr_goes_under_the_issue_it_is_for():
+    answer = {**ANSWER, "done": DONE_PR, "plans": [{"task": "Add export to CSV", "issue": "135"}]}
+    draft = extract(NOTES_PR, client=FakeClient(answer), day=date(2026, 11, 25), issues={"PR #140": "issue 131"}, pulls={"issue-130": "138"})
+    assert [(item.issue, item.refs, item.ref_statuses) for item in draft.done] == [
+        ("130", ["PR #138"], {"PR #138": "Done"}),  # the task's own status, as for one PR
+        ("131", ["PR #140"], {"PR #140": "Merged"}),
+    ]
+    assert not any(question.startswith(("Which issue is this PR for?", "Which PR is this issue for?")) for question in draft.questions)
+    assert "Issue of PR #140: issue-131" in draft.notes and "PR of issue-130: PR #138" in draft.notes
+
+
+def test_work_without_an_issue_is_asked_about_and_given_one():
+    answer = {**ANSWER, "done": [{"task": "Started the notification feature", "issue": "125", "status": "In progress", "refs": []}], "plans": [
+        {"task": "Write unit tests", "issue": ""}, {"task": "Attend the daily meeting", "issue": ""}]}
+    notes = "yesterday: issue 125 started the notification feature, in progress\ntoday: write unit tests\nattend the daily meeting\nblocker: none"
+    draft = extract(notes, client=FakeClient(answer), day=date(2026, 11, 25))
+    assert "Which issue is this for? Write unit tests" in draft.questions  # not the meeting
+    draft = extract(notes, client=FakeClient(answer), day=date(2026, 11, 25), issues={"Write unit tests": "125"})
+    assert draft.plans[0].issue == "125" and not asked(draft, "Which issue is this for?")
+
+
+def test_a_clearer_task_replaces_a_vague_one():
+    answer = {**ANSWER, "done": [{"task": "Started the notification feature", "issue": "125", "status": "In progress", "refs": []}], "plans": [{"task": "Continue notification feature", "issue": ""}]}
+    notes = "yesterday: issue 125 started the notification feature, in progress\ntoday: continue notification feature\nblocker: none"
+    draft = extract(notes, client=FakeClient(answer), day=date(2026, 11, 25), exact={"Continue notification feature": "Add the email notifications"})
+    assert draft.plans[0].task == "Add the email notifications" and not asked(draft, "Is this right?")
+
+
+def test_a_vague_task_the_ai_rule_finds_is_asked_in_step_2():
+    from checker.points import vague_asks
+    from checker.result import CheckResult
+
+    failed = CheckResult("concrete_tasks", "Each task says what was done", "FAIL", message="The task 'Continue notification feature' is vague.")
+    tasks = ["Started the notification feature", "Continue notification feature"]
+    assert vague_asks([], [failed], tasks) == ["What exactly was done, or will be done? Continue notification feature"]
+    assert vague_asks(["What exactly was done, or will be done? Stuff"], [failed], tasks) == ["What exactly was done, or will be done? Stuff; Continue notification feature"]
+    assert vague_asks([], [CheckResult("concrete_tasks", "Each task says what was done", "PASS")], tasks) == []
 
 
 def test_a_blocker_is_never_hidden_by_none():
