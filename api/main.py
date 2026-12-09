@@ -135,6 +135,8 @@ class WriteIn(In):
     done_statuses: dict[Annotated[str, Field(max_length=200)], Answer] = Field({}, max_length=50)  # to "What is the status (Done or In progress)?", the same way
     exact: dict[Annotated[str, Field(max_length=200)], Answer] = Field({}, max_length=50)  # to "What exactly was done, or will be done?"
     issues: dict[Annotated[str, Field(max_length=200)], Answer] = Field({}, max_length=50)  # to "Which issue is this (PR) for?"
+    days: dict[Annotated[str, Field(max_length=200)], Answer] = Field({}, max_length=50)  # to "Is this a plan, or is it done already?"
+    blockers: dict[Annotated[str, Field(max_length=200)], Answer] = Field({}, max_length=50)  # to "Is this a blocker?"
     check_ai: bool = True
 
     _day = field_validator("day")(near_today)
@@ -595,7 +597,7 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
         settings = Settings(body.day, reviewer, body.first_section, body.done_hours, body.plan_hours, repo, body.greeting or GREETING)
         notes = "\n".join([body.notes.rstrip(), *[answer.strip() for answer in body.answers if answer.strip()]])
         try:
-            draft = extract(notes, day=body.day, first_section=body.first_section, titles=body.titles, done_statuses=body.done_statuses, exact=body.exact, issues=body.issues)
+            draft = extract(notes, day=body.day, first_section=body.first_section, titles=body.titles, done_statuses=body.done_statuses, exact=body.exact, issues=body.issues, days=body.days, blockers=body.blockers)
         except WriterError as e:
             raise HTTPException(422, str(e)) from e
         text = render(draft, settings, Layout(**data["layout"]))

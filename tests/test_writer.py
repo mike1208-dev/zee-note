@@ -586,6 +586,43 @@ def test_a_vague_task_the_ai_rule_finds_is_asked_in_step_2():
     assert vague_asks([], [CheckResult("concrete_tasks", "Each task says what was done", "PASS")], tasks) == []
 
 
+NOTES_NO_DAYS = "issue 210 add profile photo upload, pr 215 opened and waiting for review\naddress review comments on pr 215\nreviewer has not provided feedback yet"
+ANSWER_NO_DAYS = {
+    **ANSWER,
+    "done": [{"task": "Add profile photo upload", "issue": "210", "status": "", "refs": [{"ref": "PR #215", "status": "In review"}]}],
+    "plans": [{"task": "Address review comments on PR 215", "issue": "", "refs": []}],
+    "others": ["Reviewer has not provided feedback yet"],
+    "blockers": [],
+    "no_blockers": False,
+}
+
+
+def test_notes_without_days_ask_where_a_task_goes_and_about_a_blocker():
+    draft = extract(NOTES_NO_DAYS, client=FakeClient(ANSWER_NO_DAYS), day=date(2026, 11, 25))
+    # the task with a PR in review is done for sure; the plain one isn't
+    assert "Is this a plan, or is it done already? Address review comments on PR 215" in draft.questions
+    assert "Is this a blocker? Reviewer has not provided feedback yet" in draft.questions
+    assert not asked(draft, "Do you have any blockers?")
+
+
+def test_the_day_and_blocker_answers_move_the_lines():
+    draft = extract(
+        NOTES_NO_DAYS, client=FakeClient(ANSWER_NO_DAYS), day=date(2026, 11, 25),
+        days={"Address review comments on PR 215": "Done already"}, blockers={"Reviewer has not provided feedback yet": "Yes"},
+    )
+    assert [item.task for item in draft.done] == ["Add profile photo upload", "Address review comments on PR 215"] and draft.plans == []
+    assert draft.blockers == ["Reviewer has not provided feedback yet"] and draft.others == []
+    assert not asked(draft, "Is this a plan, or is it done already?") and not asked(draft, "Is this a blocker?")
+    draft = extract(NOTES_NO_DAYS, client=FakeClient(ANSWER_NO_DAYS), day=date(2026, 11, 25), blockers={"Reviewer has not provided feedback yet": "No"})
+    assert draft.others == ["Reviewer has not provided feedback yet"] and not asked(draft, "Is this a blocker?")
+
+
+def test_notes_with_days_arent_asked_where_a_task_goes():
+    notes = "yesterday: " + NOTES_NO_DAYS.replace("\naddress", "\ntoday: address")
+    draft = extract(notes, client=FakeClient(ANSWER_NO_DAYS), day=date(2026, 11, 25))
+    assert not asked(draft, "Is this a plan, or is it done already?")
+
+
 def test_a_blocker_is_never_hidden_by_none():
     draft = write(blockers=["Waiting for the reset form"])
     assert not draft.no_blockers and "- None" not in report(draft)

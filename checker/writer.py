@@ -283,6 +283,8 @@ def extract(
     done_statuses: dict[str, str] | None = None,
     exact: dict[str, str] | None = None,
     issues: dict[str, str] | None = None,
+    days: dict[str, str] | None = None,
+    blockers: dict[str, str] | None = None,
 ) -> Draft:
     """
     Sorts the notes into fields with the AI, then checks every field against the notes. model: llm_checks.app_model() by default.
@@ -291,6 +293,7 @@ def extract(
     done_statuses: the answers to "What is the status (Done or In progress)?", by its item, the same way: as a line of the
     notes, the AI could make the answer a note of its own.
     exact and issues: the answers to "What exactly was done" and "Which issue is this (PR) for?", by their item, the same way.
+    days and blockers: the answers to "Is this a plan, or is it done already?" and "Is this a blocker?", the same way.
     """
     model = model or llm_checks.app_model()
     if not notes.strip():
@@ -332,7 +335,7 @@ def extract(
         **{name: _text(data.get(name)) for name in ("reviewer", "report_date")},
         notes=notes,
     )
-    return check_facts(draft, notes, day or date.today(), first_section, titles, done_statuses, exact, issues)
+    return check_facts(draft, notes, day or date.today(), first_section, titles, done_statuses, exact, issues, days, blockers)
 
 
 def _numbers(text: str) -> set[str]:
@@ -362,6 +365,15 @@ REMARK = re.compile(
 MEETING = re.compile(
     r"(?i)^(?:attend(?:ed)?|join(?:ed)?|had|have|t(?:ook|ake) part in|participat(?:ed|e) in|went to|go to)\b.*\b(?:meetings?|stand-?ups?|calls?|syncs?|demos?|sessions?|trainings?"
     r"|workshops?|interviews?|retros?|retrospectives?|1on1s?|one-on-ones?|scrums?|plannings?)\b"
+)
+# Words that place work on a day: without any, the notes don't say what was done and what is planned
+DAY_WORD = re.compile(r"(?i)\b(?:yesterday|yday|ytd|today|tdy|tomorrow|tmrw|weekend|this (?:morning|afternoon|week)|last week)\b|昨日|今日|明日")
+# A past verb at the start of a task: work that is done
+PAST = re.compile(r"(?i)(?:\w{3,}ed|wrote|ran|met|sent|built|found|made|did|took|gave|got|went|had)\b")
+# A line that sounds like something holds the work up
+BLOCKING = re.compile(
+    r"(?i)\b(?:waiting (?:for|on)|(?:has|have|is|are|was|were)(?:n't| not)(?! been (?:done|merged))|not (?:yet|provided|available|ready|working)"
+    r"|can(?:not|'t|’t)|blocked|stuck|no access|depends? on)\b"
 )
 # A task that only says what happened to a PR, such as "Merged PR 140": with its issue, the PR goes under that issue
 PR_ONLY = re.compile(r"(?i)(?:\w+\s+){0,2}(?:the\s+)?(?:pr|pull request)\s*#?\d+(?:\s+\w+){0,2}")
@@ -528,6 +540,8 @@ def check_facts(
     done_statuses: dict[str, str] | None = None,
     exact: dict[str, str] | None = None,
     issues: dict[str, str] | None = None,
+    days: dict[str, str] | None = None,
+    blockers: dict[str, str] | None = None,
 ) -> Draft:
     """
     Removes what the notes don't support, and adds a question for what is missing or doubtful.
@@ -665,6 +679,36 @@ def check_facts(
             item.issue = number
             if about_pr:
                 item.task = own_title(number, notes)  # or none, so its title is asked for
+    # Done already or a plan for today, and whether a line is a blocker: said by the person, so they're never asked again
+    placed: set[int] = set()
+    for key, answer in (days or {}).items():
+        if not (item := task_of(key)) or not answer.strip():
+            continue
+        done = answer.strip().lower().startswith("done")
+        source, target = (draft.plans, draft.done) if done else (draft.done, draft.plans)
+        if item in source:
+            source.remove(item)
+            target.append(item)
+            if not done:
+                item.status, item.ref_statuses = "", {}  # a plan has no status yet
+        placed.add(id(item))
+        worded += f"\n{key}: {'done already' if done else 'a plan for today'}"
+    blocker_said = {key.strip().lower() for key in (blockers or {})}
+    for key, answer in (blockers or {}).items():
+        if not answer.strip().lower().startswith("y"):
+            continue
+        same = lambda text: text.strip().lower() == key.strip().lower() or (_covered(key, text) > 0.8 and _covered(text, key) > 0.8)  # noqa: E731
+        if found := next((text for text in draft.others if same(text)), None):
+            draft.others.remove(found)
+        elif item := task_of(key):
+            found = item.task
+            for part in (draft.done, draft.plans):
+                if item in part:
+                    part.remove(item)
+        if found and found not in draft.blockers:
+            draft.blockers.append(found)
+            draft.no_blockers = False
+    tasks = [*draft.done, *draft.plans]
 
     def title_for(key: str) -> str:  # its own answer, or the one for the same number ("PR #102" for "issue-102"), used once
         name = key if key in titles else next((name for name in titles if re.search(r"\d", key) and re.findall(r"\d+", name) == re.findall(r"\d+", key)), "")
@@ -795,8 +839,21 @@ def check_facts(
             doubtful.append(line)
     doubtful += [item.task for item in draft.done if item.task not in doubtful and not _is_japanese(notes) and not _has_verb(item.task, worded)]
     ask += _list_question("Is this right? It isn't clearly in your notes:", doubtful)
-    past = [item.task for item in draft.plans if re.match(r"(?i)(?:\w{3,}ed|wrote|ran|met|sent|built|found)\b", item.task) and not re.match(r"(?i)(?:need|proceed|feed|embed)", item.task)]
+    past = [item.task for item in draft.plans if id(item) not in placed and PAST.match(item.task) and not re.match(r"(?i)(?:need|proceed|feed|embed)", item.task)]
+    if not DAY_WORD.search(notes):  # notes without yesterday or today: the AI's guess is asked about, unless the task says it
+        past += [
+            item.task
+            for item in [*draft.done, *draft.plans]
+            if item.task and id(item) not in placed and not (item in draft.done and (PAST.match(item.task) or item.status or any(item.ref_statuses.values())))
+        ]
     ask += _list_question("Is this a plan, or is it done already?", past)
+    # a line that sounds like a blocker, outside Blockers: asked, as the notes may not say "blocker"
+    blocking = [
+        text
+        for text in [*draft.others, *(item.task for item in tasks if item.task and not item.issue and not item.refs and not item.status)]
+        if BLOCKING.search(text) and text not in draft.blockers and text.strip().lower() not in blocker_said
+    ]
+    ask += _list_question("Is this a blocker?", blocking)
     ask += _list_question("Write this in English:", [line for line in texts if _is_japanese(line)])
     if _is_japanese(notes):
         ask.append("Check the translation. The app can't compare Japanese notes with the report.")
@@ -808,7 +865,7 @@ def check_facts(
         ask.append("What did you do yesterday?")
     if not draft.plans:
         ask.append("What will you do today?")
-    if not draft.blockers and not draft.no_blockers:
+    if not draft.blockers and not draft.no_blockers and not blocking:
         ask.append("Do you have any blockers? Write them, or None.")
 
     kept = " ".join([*texts, *map(_text_of_task, tasks), *draft.older, *draft.later, *draft.remarks, draft.reviewer, draft.report_date])

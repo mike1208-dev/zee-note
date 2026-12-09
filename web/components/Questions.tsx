@@ -12,6 +12,8 @@ const rowsOf = (ask: Ask) => (ask.items.length ? ask.items : [""]);
 const CHOICES: Record<string, string[]> = {
   "What is the status (Done or In progress)?": ["Done", "In progress"],
   "What is the status of the PR (for example Merged or In review)?": ["Merged", "Approved", "In review", "Draft", "Open", "Closed"],
+  "Is this a plan, or is it done already?": ["Done already", "A plan for today"],
+  "Is this a blocker?": ["Yes", "No"],
 };
 
 // Their answers go to the API on their own (titles, done_statuses), and code gives each to its task: as lines of the
@@ -22,6 +24,8 @@ const STATUS = "What is the status (Done or In progress)?";
 export const BY_ITEM = {
   exact: "What exactly was done, or will be done?",
   issues: ["Which issue is this PR for?", "Which issue is this for?"],
+  days: "Is this a plan, or is it done already?",
+  blockers: "Is this a blocker?",
 } as const;
 const OWN_WAY = new Set<string>([TITLE, STATUS, ...Object.values(BY_ITEM).flat()]);
 

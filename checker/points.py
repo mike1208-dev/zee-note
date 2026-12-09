@@ -54,6 +54,7 @@ ASKS = (
     "Which issue is this for?",
     "Is this right? It isn't clearly in your notes:",
     "Is this a plan, or is it done already?",
+    "Is this a blocker?",
     "Write this in English:",
     "This looks like older work, so it isn't in the report. Should it be?",
     "These plans are for later, so they aren't in the report. Should they be?",

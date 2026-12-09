@@ -210,7 +210,7 @@ export default function WritePage() {
     setFailed(step);
   }
 
-  // own: the answers the API gives to their tasks itself, by their item (titles, done_statuses, exact, issues)
+  // own: the answers the API gives to their tasks itself, by their item (titles, done_statuses, exact, issues, days, blockers)
   async function writeReport(answered: string[], own: Record<string, Record<string, string>>, check_ai: boolean, signal: AbortSignal) {
     const number = (value: string) => (value === "" ? null : Number(value));
     return api<Written>("/reports/write", {
@@ -269,6 +269,8 @@ export default function WritePage() {
       done_statuses: doneStatusesOf(asks, answers),
       exact: answersTo(BY_ITEM.exact, asks, answers),
       issues: answersTo(BY_ITEM.issues, asks, answers),
+      days: answersTo(BY_ITEM.days, asks, answers),
+      blockers: answersTo(BY_ITEM.blockers, asks, answers),
     };
     // no answers, and the same settings: the report Check notes wrote is the one, at once and without the AI
     if (!answered.length && Object.values(own).every((given) => !Object.keys(given).length) && askedWith.current === settingsNow()) {
@@ -417,7 +419,7 @@ export default function WritePage() {
                   </div>
                 )}
               </div>
-              <textarea ref={notesBox} rows={8} value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="e.g. fixed issue 95, pr 102 merged…" disabled={writing} aria-label="Your notes" />
+              <textarea ref={notesBox} rows={8} value={notes} onChange={(event) => setNotes(event.target.value)} placeholder={"yesterday: fixed issue 95, pr 102 merged\ntoday: issue 97 add validation\nblocker: none"} disabled={writing} aria-label="Your notes" />
               <div className="card-foot">
                 <div className="row" style={{ gap: 12 }}>
                   {/* easy to find for someone new: an accent button, and named in the empty report below */}
