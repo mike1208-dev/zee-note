@@ -7,6 +7,7 @@ import { copyReport } from "@/lib/copy";
 import { draftKey, loadDraft, removeDraft, saveDraft, today } from "@/lib/drafts";
 import { useSession } from "@/lib/session";
 import { FRESH, goToGitHub, repoLink } from "@/lib/github";
+import { EditableReport } from "@/components/EditableReport";
 import { BY_ITEM, Questions, answersAsNotes, answersTo, doneStatusesOf, skipId, titlesOf, withoutSkipped } from "@/components/Questions";
 import { RuleList } from "@/components/RuleList";
 import { Waiting, WaitingLine } from "@/components/Waiting";
@@ -406,7 +407,7 @@ export default function WritePage() {
   async function copy() {
     const fresh = rendered?.text === text ? rendered : null;
     const copied = await copyReport({ text, html: fresh?.html, slack: fresh?.slack });
-    setToast(copied ? { text: "Copied. Paste it into Slack." } : { text: "This browser didn't allow copying, so copy it from Edit.", bad: true });
+    setToast(copied ? { text: "Copied. Paste it into Slack." } : { text: "This browser didn't allow copying, so copy it from Markdown.", bad: true });
   }
 
   async function save() {
@@ -580,7 +581,7 @@ export default function WritePage() {
                   <div className="segmented" role="tablist">
                     {(["preview", "markdown"] as const).map((name) => (
                       <button key={name} type="button" role="tab" aria-selected={tab === name} onClick={() => setTab(name)}>
-                        {name === "preview" ? "Preview" : "Edit"}
+                        {name === "preview" ? "Report" : "Markdown"}
                       </button>
                     ))}
                   </div>
@@ -621,7 +622,7 @@ export default function WritePage() {
                   {openPoints.length > 0 && (
                     <div className="card-body" style={{ paddingBottom: 0 }}>
                       <div className="notice">
-                        <b>{openPoints.length} point{openPoints.length === 1 ? " is" : "s are"} still open.</b> Fix {openPoints.length === 1 ? "it" : "them"} in Edit, or copy and save it as it is.
+                        <b>{openPoints.length} point{openPoints.length === 1 ? " is" : "s are"} still open.</b> Fix {openPoints.length === 1 ? "it" : "them"} in the report, or copy and save it as it is.
                         <ul className="points">
                           {openPoints.map((point) => <li key={point}>{point}</li>)}
                         </ul>
@@ -636,7 +637,8 @@ export default function WritePage() {
                           <b>{me.name}</b>
                           <span className="faint small">{new Date().toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}</span>
                         </div>
-                        <div className="preview" dangerouslySetInnerHTML={{ __html: rendered?.html ?? "" }} />
+                        {/* typed in like Slack's message box; locked while it's checked, as the Markdown is */}
+                        <EditableReport html={rendered?.html ?? ""} onChange={setText} disabled={checking} />
                       </div>
                     </div>
                   ) : (
