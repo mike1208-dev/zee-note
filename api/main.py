@@ -29,12 +29,12 @@ load_dotenv()  # GROQ_API_KEY and DATABASE_URL from .env, before the checker and
 
 from api import db  # noqa: E402
 from checker.markup import to_html, to_slack  # noqa: E402
-from checker.points import points_to_check, split_point  # noqa: E402
+from checker.points import points_to_check, split_point, vague_asks  # noqa: E402
 from checker.report import count, run_checks  # noqa: E402
 from checker.result import PASS, SKIP  # noqa: E402
 from checker.styles import Style, slugify  # noqa: E402
 from checker.validation import validate_style  # noqa: E402
-from checker.writer import GREETING, UNUSED_RULES, Draft, Layout, Settings, Task, WriterError, extract, render, rules_for_layout, settings_questions, unknown_terms  # noqa: E402
+from checker.writer import GREETING, LONG_DAY_WARNING, UNUSED_RULES, Draft, Layout, Settings, Task, WriterError, extract, render, rules_for_layout, settings_questions, unknown_terms  # noqa: E402
 
 REPO = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+")
 SESSION_DAYS = 14  # a sign-in lasts this long
@@ -133,6 +133,10 @@ class WriteIn(In):
     answers: list[Answer] = Field([], max_length=50)  # to the questions about the notes, written as notes
     titles: dict[Annotated[str, Field(max_length=200)], Answer] = Field({}, max_length=50)  # to "What is the title of", by its item: code gives each to its task
     done_statuses: dict[Annotated[str, Field(max_length=200)], Answer] = Field({}, max_length=50)  # to "What is the status (Done or In progress)?", the same way
+    exact: dict[Annotated[str, Field(max_length=200)], Answer] = Field({}, max_length=50)  # to "What exactly was done, or will be done?"
+    issues: dict[Annotated[str, Field(max_length=200)], Answer] = Field({}, max_length=50)  # to "Which issue is this (PR) for?"
+    days: dict[Annotated[str, Field(max_length=200)], Answer] = Field({}, max_length=50)  # to "Is this a plan, or is it done already?"
+    blockers: dict[Annotated[str, Field(max_length=200)], Answer] = Field({}, max_length=50)  # to "Is this a blocker?"
     check_ai: bool = True
 
     _day = field_validator("day")(near_today)
@@ -394,15 +398,19 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
         rules = rules_for_layout(rules, Layout(**data["layout"]))  # the section rules use the team's names
         return Style("daily_report", "Daily report", [rule for rule in rules if rule["id"] not in UNUSED_RULES])
 
-    def checked(text: str, data: dict, questions: list[str], check_ai: bool, edited: bool) -> dict:
+    # tasks: the report's tasks, so a vague one the AI rule finds is asked about in step 2 (vague_asks)
+    def checked(text: str, data: dict, questions: list[str], check_ai: bool, edited: bool, tasks: list[str] = ()) -> dict:
         results = run_checks(text, style_of(data), use_llm=check_ai)
+        questions = vague_asks(questions, results, list(tasks))
         not_checked, points = count(results, SKIP), points_to_check(questions, results, edited=edited)
         return {
             **markup(text),
+            "questions": questions,
             "points": points,
             # each item of a question, to answer on its own. A failed rule is a hint: there's nothing to answer. So are
-            # the rules that couldn't be checked, which didn't fail: skipped, so the page says them apart
-            "asks": [{**split_point(point), "hint": point not in questions, "skipped": point not in questions and bool(NOT_CHECKED.match(point))} for point in points],
+            # the rules that couldn't be checked, which didn't fail: skipped, so the page says them apart. A notice is a
+            # warning in the questions, such as a long day in the settings, with nothing to answer
+            "asks": [{**split_point(point), "hint": point not in questions, "skipped": point not in questions and bool(NOT_CHECKED.match(point)), "notice": bool(LONG_DAY_WARNING.match(point))} for point in points],
             # with the reason and the text it's about, so the page can say what to fix
             "rules": [
                 {"id": result.rule_id, "title": result.title, "status": result.status, "message": result.message, "where": result.where}
@@ -589,7 +597,7 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
         settings = Settings(body.day, reviewer, body.first_section, body.done_hours, body.plan_hours, repo, body.greeting or GREETING)
         notes = "\n".join([body.notes.rstrip(), *[answer.strip() for answer in body.answers if answer.strip()]])
         try:
-            draft = extract(notes, day=body.day, first_section=body.first_section, titles=body.titles, done_statuses=body.done_statuses)
+            draft = extract(notes, day=body.day, first_section=body.first_section, titles=body.titles, done_statuses=body.done_statuses, exact=body.exact, issues=body.issues, days=body.days, blockers=body.blockers)
         except WriterError as e:
             raise HTTPException(422, str(e)) from e
         text = render(draft, settings, Layout(**data["layout"]))
@@ -597,7 +605,7 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
         known = [term for rule in data["rules"] if rule.get("enabled", True) for term in rule.get("known_terms") or []]
         if terms := unknown_terms(draft, known):
             questions.append("A reader who isn't technical may not know: " + ", ".join(terms))
-        result = {"notes": draft.notes or notes, "day": body.day.isoformat(), "text": text, "questions": questions, **checked(text, data, questions, body.check_ai, edited=False)}
+        result = {"notes": draft.notes or notes, "day": body.day.isoformat(), "text": text, "questions": questions, **checked(text, data, questions, body.check_ai, edited=False, tasks=[item.task for item in [*draft.done, *draft.plans] if item.task])}
         with app.state.pool.connection() as conn:
             conn.execute(
                 "insert into settings (email, team_id, data) values (%s, %s, %s) on conflict (email, team_id) do update set data = excluded.data",

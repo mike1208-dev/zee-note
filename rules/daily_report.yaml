@@ -28,7 +28,7 @@ rules:
   - id: concrete_tasks
     title: Each task says what was done or will be done
     check: llm
-    question: "Does each task say concretely what was done or will be done (not vague, like 'Worked on the login page')?"
+    question: "Does each task say concretely what was done or will be done (not vague, like 'Worked on the login page' or 'Continue the notification feature')? A plain, clear activity counts as concrete, like 'Practiced the project presentation' or 'Attended the daily meeting'."
 
   - id: status_or_result
     title: Each finished task has a status or result

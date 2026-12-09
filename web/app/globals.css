@@ -54,6 +54,8 @@ label.check input { width: auto; min-height: 0; accent-color: var(--main); }
 [aria-invalid="true"] { border-color: var(--bad); }
 [aria-invalid="true"]:focus { box-shadow: 0 0 0 3px var(--bad-soft); border-color: var(--bad); }
 .field-problem { color: var(--bad); font-size: 12.5px; font-weight: 400; }
+/* the two hours fields side by side: a short error in one row, so both fields keep their line */
+.hours .field-problem { font-size: 12px; white-space: nowrap; }
 /* numbers are typed: no browser arrows, which don't follow the light and dark colours */
 input[type="number"] { appearance: textfield; -moz-appearance: textfield; }
 input[type="number"]::-webkit-inner-spin-button, input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
@@ -166,6 +168,10 @@ input[type="number"]::-webkit-inner-spin-button, input[type="number"]::-webkit-o
 .question:first-of-type { border-top: 0; }
 .question .from { font-size: 12.5px; color: var(--soft); font-style: italic; border-left: 2px solid var(--line-strong); padding-left: 8px; }
 .question .ask { font-weight: 500; display: flex; gap: 6px; align-items: center; }
+.question .ask-row { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
+.question .skip { display: inline-flex; gap: 5px; align-items: center; font-size: 12.5px; color: var(--soft); cursor: pointer; flex: none; }
+.question .skip input { width: auto; min-height: 0; margin: 0; padding: 0; border: 0; box-shadow: none; accent-color: var(--main); cursor: pointer; }
+.question.skipped .ask, .question.skipped .from { opacity: 0.55; }
 .solved { color: var(--ok); display: inline-flex; }
 .badge-num { width: 22px; height: 22px; border-radius: 50%; display: inline-grid; place-items: center; font-size: 11.5px; font-weight: 600; background: var(--main-soft); color: var(--main); flex: none; }
 .title-row { display: flex; gap: 10px; align-items: center; }
@@ -257,6 +263,9 @@ details summary { cursor: pointer; }
 .theme button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 4px 0; }
 .question-list { max-height: min(440px, 55vh); overflow-y: auto; }
 .question-list:focus { outline: none; }
+/* checking the notes again: the wait in the middle of the questions, which are about to change */
+.question-body { position: relative; }
+.question-wait { position: absolute; inset: 0; z-index: 2; display: grid; place-content: center; justify-items: center; gap: 10px; color: var(--soft); background: color-mix(in srgb, var(--card) 82%, transparent); }
 /* a field with a button inside it, such as the password's show button */
 .with-button { position: relative; display: block; }
 .with-button input { padding-right: 40px; }

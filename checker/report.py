@@ -9,7 +9,7 @@ from checker.styles import Style
 AI_AT_ONCE = 4  # AI rules asked at the same time
 
 
-LOCAL_OFF = "AI checks are off with the local model, which isn't trained for them yet."  # not a point to check: nobody can answer it
+LOCAL_OFF = "AI checks are off with the local model, which isn't trained for them yet. This isn't a problem with your notes."  # not a point to check: nobody can answer it
 
 
 def run_checks(

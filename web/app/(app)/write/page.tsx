@@ -2,11 +2,11 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { api, STOPPED, type Checked, type Layout, type MySettings, type RuleResult, type SavedTemplate, type Written } from "@/lib/api";
+import { api, STOPPED, type Ask, type Checked, type Layout, type MySettings, type RuleResult, type SavedTemplate, type Written } from "@/lib/api";
 import { copyReport } from "@/lib/copy";
 import { draftKey, loadDraft, removeDraft, saveDraft, today } from "@/lib/drafts";
 import { useSession } from "@/lib/session";
-import { Questions, answersAsNotes, doneStatusesOf, titlesOf } from "@/components/Questions";
+import { BY_ITEM, Questions, answersAsNotes, answersTo, doneStatusesOf, skipId, titlesOf, withoutSkipped } from "@/components/Questions";
 import { RuleList } from "@/components/RuleList";
 import { Waiting, WaitingLine } from "@/components/Waiting";
 import { Icon } from "@/components/Icon";
@@ -29,7 +29,7 @@ type Field = "reviewer" | "day" | "done" | "plan" | "repo" | "greeting";
 const REPO = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/?$/; // as REPO in api/main.py
 
 // What a person was doing in each team, so switching teams or pages, or reloading the page, loses nothing (lib/drafts.ts)
-type Draft = { notes: string; asked: Written | null; answers: Record<string, string>; written: Written | null; checked: Checked | null; text: string; rendered: Rendered | null };
+type Draft = { notes: string; asked: Written | null; answers: Record<string, string>; skips?: Record<string, boolean>; written: Written | null; checked: Checked | null; text: string; rendered: Rendered | null };
 
 // The AI rules that look at the same thing as a question (as SAME_POINT in checker/points.py)
 const SAME_POINT: Record<string, string> = { status_or_result: "What is the status", concrete_tasks: "What exactly", terms_explained: "A reader who", real_blockers: "Do you have any blockers" };
@@ -73,6 +73,7 @@ export default function WritePage() {
   const [failed, setFailed] = useState<"" | "checking" | "writing">(""); // the step the error is from
   const [asked, setAsked] = useState<Written | null>(null); // the check of the notes, while its questions are open
   const [answers, setAnswers] = useState<Record<string, string>>({});
+  const [skips, setSkips] = useState<Record<string, boolean>>({}); // the question items skipped on purpose (skipId)
   const [draftOf, setDraftOf] = useState(""); // the team whose draft the page shows
   const [written, setWritten] = useState<Written | null>(null);
   const [checked, setChecked] = useState<Checked | null>(null);
@@ -115,6 +116,7 @@ export default function WritePage() {
     setNotes(saved?.notes ?? "");
     setAsked(saved?.asked ?? null);
     setAnswers(saved?.answers ?? {});
+    setSkips(saved?.skips ?? {});
     setWritten(saved?.written ?? null);
     setChecked(saved?.checked ?? null);
     setText(saved?.text ?? "");
@@ -132,9 +134,9 @@ export default function WritePage() {
   // Saved only once the team's own draft is shown, so one team's work is never kept as another's. An empty page keeps none
   useEffect(() => {
     if (!team || draftOf !== draftKey(me.email, team.id)) return;
-    if (notes || asked || written) saveDraft<Draft>(draftOf, { notes, asked, answers, written, checked, text, rendered });
+    if (notes || asked || written) saveDraft<Draft>(draftOf, { notes, asked, answers, skips, written, checked, text, rendered });
     else removeDraft(draftOf);
-  }, [team, me.email, draftOf, notes, asked, answers, written, checked, text, rendered]);
+  }, [team, me.email, draftOf, notes, asked, answers, skips, written, checked, text, rendered]);
 
   // The preview follows the edits, a moment after typing stops
   useEffect(() => {
@@ -164,7 +166,7 @@ export default function WritePage() {
   const usesGreeting = layout?.greeting ?? true;
 
   function settingsOk(): boolean {
-    const hoursProblem = (value: string) => (value === "" || Number(value) < 0 || Number(value) > 24 ? "Enter hours from 0 to 24." : "");
+    const hoursProblem = (value: string) => (value === "" || Number(value) < 0 || Number(value) > 24 ? "Enter 0–24 hours." : "");
     const found: Partial<Record<Field, string>> = {
       reviewer: mine.reviewer.trim() ? "" : "Write who checks your report.",
       day: day ? "" : "Pick the date of the report.",
@@ -209,12 +211,11 @@ export default function WritePage() {
     setFailed(step);
   }
 
-  // titles and done_statuses: the answers to "What is the title of" and "What is the status", which the API gives to
-  // their tasks itself
-  async function writeReport(answered: string[], titles: Record<string, string>, check_ai: boolean, signal: AbortSignal, done_statuses: Record<string, string> = {}) {
+  // own: the answers the API gives to their tasks itself, by their item (titles, done_statuses, exact, issues, days, blockers)
+  async function writeReport(answered: string[], own: Record<string, Record<string, string>>, check_ai: boolean, signal: AbortSignal) {
     const number = (value: string) => (value === "" ? null : Number(value));
     return api<Written>("/reports/write", {
-      body: { team_id: team!.id, notes, answers: answered, titles, done_statuses, day, first_section: firstSection, done_hours: number(hours[0]), plan_hours: number(hours[1]), ...mine, check_ai },
+      body: { team_id: team!.id, notes, answers: answered, ...own, day, first_section: firstSection, done_hours: number(hours[0]), plan_hours: number(hours[1]), ...mine, check_ai },
       timeout: AI_TIMEOUT,
       signal,
     });
@@ -261,11 +262,19 @@ export default function WritePage() {
 
   async function writeWithAnswers() {
     if (!settingsOk()) return;
-    const answered = answersAsNotes(asked!.asks, answers);
-    const titles = titlesOf(asked!.asks, answers);
-    const statuses = doneStatusesOf(asked!.asks, answers);
+    const asks = asked!.asks;
+    const given = withoutSkipped(asks, answers, skips); // a skipped item's box is never sent
+    const answered = answersAsNotes(asks, given);
+    const own = {
+      titles: titlesOf(asks, given),
+      done_statuses: doneStatusesOf(asks, given),
+      exact: answersTo(BY_ITEM.exact, asks, given),
+      issues: answersTo(BY_ITEM.issues, asks, given),
+      days: answersTo(BY_ITEM.days, asks, given),
+      blockers: answersTo(BY_ITEM.blockers, asks, given),
+    };
     // no answers, and the same settings: the report Check notes wrote is the one, at once and without the AI
-    if (!answered.length && !Object.keys(titles).length && !Object.keys(statuses).length && askedWith.current === settingsNow()) {
+    if (!answered.length && Object.values(own).every((given) => !Object.keys(given).length) && askedWith.current === settingsNow()) {
       setError("");
       setFailed("");
       show(asked!);
@@ -280,7 +289,7 @@ export default function WritePage() {
     const forTeam = team!.id;
     const signal = startCall();
     try {
-      const result = await writeReport(answered, titles, false, signal, statuses);
+      const result = await writeReport(answered, own, false, signal);
       if (teamNow.current === forTeam) show(withEarlierRules(result, asked!));
     } catch (e) {
       if (stopped(e)) {
@@ -345,6 +354,7 @@ export default function WritePage() {
     setNotes("");
     setAsked(null);
     setAnswers({});
+    setSkips({});
     setWritten(null);
     setChecked(null);
     setText("");
@@ -356,13 +366,19 @@ export default function WritePage() {
   }
 
   const edited = written !== null && text !== written.text;
+  // a rule skipped for the AI service's limit can run again after a minute, so Check again shows for it too
+  const limited = checked?.rules.some((rule) => rule.status === "SKIP" && /limit is reached/.test(rule.message ?? "")) ?? false;
   const toFill = /\[add (?:your tasks|your blockers, or None|the title)\]/.test(text);
   const step = written ? 3 : asked ? 2 : 1;
   const longDay = day ? new Date(`${day}T00:00`).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" }) : "";
   const run = checked?.rules.filter((rule) => rule.status !== "SKIP") ?? [];
   const passed = run.filter((rule) => rule.status === "PASS").length;
-  // the points that aren't questions (the API gives each point its ask, in the same order); without the questions, all
-  const openPoints = checked?.points.filter((_, i) => !asked || checked.asks[i]?.hint) ?? [];
+  // the points that aren't questions (the API gives each point its ask, in the same order), and the questions that came
+  // up only with the written report, such as the status of a PR the AI found this time; without the questions, all
+  const isNew = (ask: Ask) => !asked!.asks.some((old) => old.ask === ask.ask && ask.items.every((item) => old.items.includes(item)));
+  // a question whose items were all skipped on purpose isn't a point still open
+  const allSkipped = (ask: Ask) => (ask.items.length ? ask.items : [""]).every((item) => skips[skipId(ask, item)]);
+  const openPoints = checked?.points.filter((_, i) => !asked || checked.asks[i]?.hint || (checked.asks[i] && !checked.asks[i].notice && !allSkipped(checked.asks[i]) && isNew(checked.asks[i]))) ?? [];
 
   return (
     <>
@@ -407,7 +423,7 @@ export default function WritePage() {
                   </div>
                 )}
               </div>
-              <textarea ref={notesBox} rows={8} value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="e.g. fixed issue 95, pr 102 merged…" disabled={writing} aria-label="Your notes" />
+              <textarea ref={notesBox} rows={8} value={notes} onChange={(event) => setNotes(event.target.value)} placeholder={"yesterday: fixed issue 95, pr 102 merged\ntoday: issue 97 add validation\nblocker: none"} disabled={writing} aria-label="Your notes" />
               <div className="card-foot">
                 <div className="row" style={{ gap: 12 }}>
                   {/* easy to find for someone new: an accent button, and named in the empty report below */}
@@ -440,8 +456,33 @@ export default function WritePage() {
 
             {/* the notes stay editable: Check notes again asks again */}
             {asked && (
-              <Questions asks={asked.asks} answers={answers} onAnswer={(key, value) => setAnswers({ ...answers, [key]: value })} open={checked?.asks ?? null}
-                disabled={writing} writing={busy === "writing"} onWrite={writeWithAnswers} onStop={stop} />
+              <Questions asks={asked.asks} answers={answers} onAnswer={(key, value) => setAnswers({ ...answers, [key]: value })}
+                skips={skips} onSkip={(id, on) => setSkips({ ...skips, [id]: on })} open={checked?.asks ?? null}
+                disabled={writing} writing={busy === "writing"} onWrite={writeWithAnswers} onStop={stop}
+                waiting={busy === "checking"} />
+            )}
+            {/* before the first check too, so the three steps are all on the page; the wait shows here */}
+            {!asked && (
+              <section className="card flush" aria-live="polite">
+                <div className="card-head">
+                  <div className="title-row">
+                    <span className="badge-num">2</span>
+                    <div>
+                      <h2>Questions</h2>
+                      <p className="soft small">What your notes are missing, to answer before the report is written.</p>
+                    </div>
+                  </div>
+                </div>
+                {busy === "checking" ? (
+                  <Waiting title="Checking your notes…" doing="ZeeNote sorts your notes, checks every fact against them, then checks the team's rules." />
+                ) : (
+                  <div className="empty">
+                    <span className="icon-ring"><Icon name="file" size={20} /></span>
+                    <b>Your questions show up here</b>
+                    <span className="small">Click <b>Check notes</b>. ZeeNote asks about anything missing, or says there&apos;s nothing to ask.</span>
+                  </div>
+                )}
+              </section>
             )}
 
             <section className="card flush" aria-live="polite">
@@ -475,14 +516,14 @@ export default function WritePage() {
                   </div>
                 </div>
               )}
-              {busy === "checking" && <Waiting title="Checking your notes…" doing="ZeeNote sorts your notes, checks every fact against them, then checks the team's rules." />}
+              {/* the check's wait shows in the questions step */}
               {busy === "writing" && <Waiting title="Writing your daily report…" doing="ZeeNote adds your answers and writes the report in your team's format." />}
-              {!writing && !written && !error && (
+              {busy !== "writing" && !written && !error && (
                 <div className="empty">
                   <span className="icon-ring"><Icon name="file" size={20} /></span>
-                  <b>{!asked ? "Your report shows up here" : asked.asks.some((ask) => !ask.hint) ? "Answer the questions first" : "Your report is ready"}</b>
+                  <b>{!asked ? "Your report shows up here" : asked.asks.some((ask) => !ask.hint && !ask.notice) ? "Answer the questions first" : "Your report is ready"}</b>
                   <span className="small">
-                    {asked ? <>{asked.asks.some((ask) => !ask.hint) ? "Then click" : "Click"} <b>Write report</b> to see it.</> : <>Write your notes and click <b>Check notes</b>. ZeeNote asks about anything missing, then <b>Write report</b> shows the report.</>}
+                    {asked ? <>{asked.asks.some((ask) => !ask.hint && !ask.notice) ? "Then click" : "Click"} <b>Write report</b> to see it.</> : <>Write your notes and click <b>Check notes</b>. ZeeNote asks about anything missing, then <b>Write report</b> shows the report.</>}
                   </span>
                   {!asked && !notes.trim() && (
                     <button type="button" className="btn sm accent" style={{ marginTop: 10 }} onClick={() => setNotes(SAMPLE)}>
@@ -537,7 +578,7 @@ export default function WritePage() {
                       <span className="select-chevron"><Icon name="chevron" size={14} /></span>
                     </button>
                     <div className="row">
-                      {edited && (
+                      {(edited || limited || checking) && (
                         <button type="button" className="btn" onClick={checking ? stop : checkAgain}>
                           {checking ? <><Icon name="stop" size={12} /> Stop</> : <><Icon name="refresh" size={14} /> Check again</>}
                         </button>
@@ -576,7 +617,7 @@ export default function WritePage() {
                 options={[{ value: "Yesterday", label: "Yesterday" }, { value: "Weekend", label: "Weekend" }]} />
             </div>
             {usesHours && (
-              <div className="cols2">
+              <div className="cols2 hours">
                 {(["done", "plan"] as const).map((name, i) => (
                   <label key={name}>
                     <span>{i === 0 ? firstSection : "Today"} (hours)</span>

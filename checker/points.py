@@ -1,3 +1,5 @@
+import re
+
 from checker.report import LOCAL_OFF
 from checker.result import PASS, SKIP
 from checker.writer import TO_FILL_IN
@@ -48,8 +50,11 @@ ASKS = (
     "What is the status (Done or In progress)?",
     "What is the status of the PR (for example Merged or In review)?",
     "Which task is this status for? It matches none in the report:",
+    "Which issue is this PR for?",
+    "Which issue is this for?",
     "Is this right? It isn't clearly in your notes:",
     "Is this a plan, or is it done already?",
+    "Is this a blocker?",
     "Write this in English:",
     "This looks like older work, so it isn't in the report. Should it be?",
     "These plans are for later, so they aren't in the report. Should they be?",
@@ -68,3 +73,22 @@ def split_point(point: str) -> dict:
             joiner = ", " if ask.startswith("A reader") else "; "
             return {"ask": ask, "items": [item.strip() for item in point[len(ask) :].split(joiner) if item.strip()]}
     return {"ask": point, "items": []}
+
+
+EXACT = "What exactly was done, or will be done?"
+
+
+def vague_asks(questions: list[str], results, tasks: list[str]) -> list[str]:
+    """
+    The questions, with the tasks a failed concrete_tasks rule quotes asked about as the writer asks: "What exactly was
+    done, or will be done?". So a vague task is fixed in step 2, before the report, and not only found after it.
+    """
+    said = " ".join(f"{result.message} {result.where}" for result in results if result.rule_id == "concrete_tasks" and result.status not in (PASS, SKIP))
+    # each task looked for in quotes, as it is: a task with an apostrophe, "Update the user's settings", is quoted too
+    found = [task for task in tasks if task.strip(" .") and re.search(rf"(?i)['\"‘“]{re.escape(task.strip(' .'))}\.?['\"’”]", said)]
+    if not found:
+        return questions
+    old = next((question for question in questions if question.startswith(EXACT + " ")), None)
+    items = split_point(old)["items"] if old else []
+    new = f"{EXACT} {'; '.join(dict.fromkeys([*items, *found]))}"
+    return [new if question == old else question for question in questions] if old else [*questions, new]

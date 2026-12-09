@@ -71,7 +71,7 @@ blocker: the email service does not work on staging"""
     ]
     plans = [{"issue": "issue-1703", "label": "FIX", "task": "Signup page improvement"}]
     draft = write(notes, done=done, plans=plans, no_blockers=False, blockers=["The email service does not work on staging"])
-    assert draft.questions == []
+    assert draft.questions == ["Which issue is this for? Practiced explaining the project"]  # with Skip, as it may have none
     text = report(draft, reviewer="@Sam", done_hours=7.0, plan_hours=7.5, repo="https://github.com/acme/app/")
     assert text == """@Sam  
 Good morning. Please confirm the daily report. Thank you.
@@ -424,7 +424,7 @@ def test_japanese_notes_have_one_question_about_the_translation():
     done = [{"issue": "1210", "task": "Fixed the wrong date of the reservation list", "refs": [{"ref": "PR-1218", "status": "Merged"}]}]
     draft = write(notes, done=done)
     assert draft.done[0].ref_statuses == {"PR-1218": "Merged"} and draft.no_blockers
-    assert [q for q in draft.questions] == ["Check the translation. The app can't compare Japanese notes with the report."]
+    assert [q for q in draft.questions if not q.startswith("Which issue is this for?")] == ["Check the translation. The app can't compare Japanese notes with the report."]
 
 
 def test_double_escapes_are_undone():
@@ -505,6 +505,157 @@ def test_settings_that_differ_from_the_notes():
     assert [q.split(",")[0] for q in ask(other)] == ["Your notes name Lina as the reviewer", "Your notes say the report is for Nov 24"]
     assert not ask(write(NOTES + " @Sam check, Nov 25", reviewer="Sam", report_date="Nov 25")) and not ask(write(reviewer="Nobody"))
     assert "**Yesterday**\n" in report(write()) and "**Yesterday** (1 hour)" in report(write(), done_hours=1.0)
+
+
+def test_a_long_day_in_settings_is_asked_about():
+    draft = write("fixed the date bug, pr 102 merged. no blockers")  # notes without hours
+    ask = settings_questions(draft, Settings(date(2026, 11, 25), reviewer="Sam", done_hours=23.0, plan_hours=8.0))
+    assert ask == ["Settings say 23 hours for Yesterday, which is a long day. If it's wrong, change it in Report settings."]
+    assert not settings_questions(draft, Settings(date(2026, 11, 25), reviewer="Sam", done_hours=12.0, plan_hours=8.0))
+
+
+def test_an_attended_meeting_isnt_asked_for_a_status():
+    answer = {**ANSWER, "done": [{"task": "Attended daily meeting", "issue": "", "status": "", "refs": []}], "plans": []}
+    draft = extract("yesterday: attended daily meeting. no blockers", client=FakeClient(answer), day=date(2026, 11, 25))
+    assert not any(question.startswith("What is the status") for question in draft.questions)
+
+
+def test_an_approved_pr_isnt_asked_for_a_status():
+    answer = {**ANSWER, "done": [{"task": "Reviewed and approved PR 145", "issue": "", "status": "", "refs": [{"ref": "PR #145", "status": ""}]}], "plans": []}
+    draft = extract("yesterday reviewed pr 145 and approved it. no blockers", client=FakeClient(answer), day=date(2026, 11, 25))
+    assert draft.done[0].ref_statuses == {"PR #145": "Approved"}
+    assert not any(question.startswith("What is the status") for question in draft.questions)
+
+
+NOTES_PR = "yesterday: issue 130 fix incorrect date format, completed\nissue 131 update footer design, completed\npr 140 merged\ntoday: issue 135 add export to CSV\nblocker: none"
+DONE_PR = [
+    {"task": "Fix incorrect date format", "issue": "130", "status": "Done", "refs": []},
+    {"task": "Update footer design", "issue": "131", "status": "Done", "refs": []},
+    {"task": "Merged PR 140", "issue": "", "status": "", "refs": [{"ref": "PR #140", "status": "Merged"}]},
+]
+
+
+def test_a_pr_without_an_issue_is_asked_about_but_an_issue_without_a_pr_isnt():
+    answer = {**ANSWER, "done": DONE_PR, "plans": [{"task": "Add export to CSV", "issue": "135"}]}
+    draft = extract(NOTES_PR, client=FakeClient(answer), day=date(2026, 11, 25))
+    assert "Which issue is this PR for? PR #140" in draft.questions
+    assert not asked(draft, "Which PR")  # an issue may be done without a PR
+
+
+def test_a_pr_goes_under_the_issue_it_is_for():
+    answer = {**ANSWER, "done": DONE_PR, "plans": [{"task": "Add export to CSV", "issue": "135"}]}
+    draft = extract(NOTES_PR, client=FakeClient(answer), day=date(2026, 11, 25), issues={"PR #140": "issue 131"})
+    assert [(item.issue, item.refs, item.ref_statuses) for item in draft.done] == [("130", [], {}), ("131", ["PR #140"], {"PR #140": "Merged"})]
+    assert not asked(draft, "Which issue is this PR for?") and "Issue of PR #140: issue-131" in draft.notes
+
+
+def test_a_status_answer_keeps_the_status_of_its_pr():
+    # the task's status was answered, and its PR still shows its own, or is asked for
+    answer = {**ANSWER, "done": [{"task": "Update payment page", "issue": "155", "status": "", "refs": [{"ref": "PR #156", "status": "Merged"}, {"ref": "PR #157", "status": ""}]}], "plans": []}
+    notes = "yesterday issue 155 update payment page, pr 156 merged, pr 157\nno blockers"
+    draft = extract(notes, client=FakeClient(answer), day=date(2026, 11, 25), done_statuses={"Update payment page": "Done"})
+    assert draft.done[0].status == "Done" and draft.done[0].ref_statuses == {"PR #156": "Merged", "PR #157": ""}
+    assert asked(draft, "What is the status of the PR (for example Merged or In review)? Update payment page (PR #157)")
+
+
+def test_work_without_an_issue_is_asked_about_and_given_one():
+    answer = {**ANSWER, "done": [{"task": "Started the notification feature", "issue": "125", "status": "In progress", "refs": []}], "plans": [
+        {"task": "Write unit tests", "issue": ""}, {"task": "Attend the daily meeting", "issue": ""}]}
+    notes = "yesterday: issue 125 started the notification feature, in progress\ntoday: write unit tests\nattend the daily meeting\nblocker: none"
+    draft = extract(notes, client=FakeClient(answer), day=date(2026, 11, 25))
+    assert "Which issue is this for? Write unit tests" in draft.questions  # not the meeting
+    draft = extract(notes, client=FakeClient(answer), day=date(2026, 11, 25), issues={"Write unit tests": "125"})
+    assert draft.plans[0].issue == "125" and not asked(draft, "Which issue is this for?")
+
+
+def test_a_clearer_task_replaces_a_vague_one():
+    answer = {**ANSWER, "done": [{"task": "Started the notification feature", "issue": "125", "status": "In progress", "refs": []}], "plans": [{"task": "Continue notification feature", "issue": ""}]}
+    notes = "yesterday: issue 125 started the notification feature, in progress\ntoday: continue notification feature\nblocker: none"
+    draft = extract(notes, client=FakeClient(answer), day=date(2026, 11, 25), exact={"Continue notification feature": "Add the email notifications"})
+    assert draft.plans[0].task == "Add the email notifications" and not asked(draft, "Is this right?")
+
+
+def test_a_vague_task_the_ai_rule_finds_is_asked_in_step_2():
+    from checker.points import vague_asks
+    from checker.result import CheckResult
+
+    failed = CheckResult("concrete_tasks", "Each task says what was done", "FAIL", message="The task 'Continue notification feature' is vague.")
+    tasks = ["Started the notification feature", "Continue notification feature"]
+    assert vague_asks([], [failed], tasks) == ["What exactly was done, or will be done? Continue notification feature"]
+    assert vague_asks(["What exactly was done, or will be done? Stuff"], [failed], tasks) == ["What exactly was done, or will be done? Stuff; Continue notification feature"]
+    assert vague_asks([], [CheckResult("concrete_tasks", "Each task says what was done", "PASS")], tasks) == []
+
+
+NOTES_NO_DAYS = "issue 210 add profile photo upload, pr 215 opened and waiting for review\naddress review comments on pr 215\nreviewer has not provided feedback yet"
+ANSWER_NO_DAYS = {
+    **ANSWER,
+    "done": [{"task": "Add profile photo upload", "issue": "210", "status": "", "refs": [{"ref": "PR #215", "status": "In review"}]}],
+    "plans": [{"task": "Address review comments on PR 215", "issue": "", "refs": []}],
+    "others": ["Reviewer has not provided feedback yet"],
+    "blockers": [],
+    "no_blockers": False,
+}
+
+
+def test_notes_without_days_ask_where_a_task_goes_and_about_a_blocker():
+    draft = extract(NOTES_NO_DAYS, client=FakeClient(ANSWER_NO_DAYS), day=date(2026, 11, 25))
+    # the task with a PR in review is done for sure; the plain one isn't
+    assert "Is this a plan, or is it done already? Address review comments on PR 215" in draft.questions
+    assert "Is this a blocker? Reviewer has not provided feedback yet" in draft.questions
+    assert not asked(draft, "Do you have any blockers?")
+
+
+def test_the_day_and_blocker_answers_move_the_lines():
+    draft = extract(
+        NOTES_NO_DAYS, client=FakeClient(ANSWER_NO_DAYS), day=date(2026, 11, 25),
+        days={"Address review comments on PR 215": "Done already"}, blockers={"Reviewer has not provided feedback yet": "Yes"},
+    )
+    assert [item.task for item in draft.done] == ["Add profile photo upload", "Address review comments on PR 215"] and draft.plans == []
+    assert draft.blockers == ["Reviewer has not provided feedback yet"] and draft.others == []
+    assert not asked(draft, "Is this a plan, or is it done already?") and not asked(draft, "Is this a blocker?")
+    draft = extract(NOTES_NO_DAYS, client=FakeClient(ANSWER_NO_DAYS), day=date(2026, 11, 25), blockers={"Reviewer has not provided feedback yet": "No"})
+    assert draft.others == ["Reviewer has not provided feedback yet"] and not asked(draft, "Is this a blocker?")
+
+
+def test_notes_with_days_arent_asked_where_a_task_goes():
+    notes = "yesterday: " + NOTES_NO_DAYS.replace("\naddress", "\ntoday: address")
+    draft = extract(notes, client=FakeClient(ANSWER_NO_DAYS), day=date(2026, 11, 25))
+    assert not asked(draft, "Is this a plan, or is it done already?")
+
+
+def test_one_line_joined_by_and_stays_one_task():
+    answer = {**ANSWER, "done": [{"task": "Practiced the project presentation", "status": "Done"}, {"task": "Updated three slides"}], "plans": [{"task": "Present the latest progress to the team"}]}
+    notes = "yesterday: practiced the project presentation and updated three slides\ntoday: present the latest progress to the team\nblocker: none"
+    draft = extract(notes, client=FakeClient(answer), day=date(2026, 11, 25))
+    assert [item.task for item in draft.done] == ["Practiced the project presentation and updated three slides"]
+    assert "Which issue is this for? Practiced the project presentation and updated three slides; Present the latest progress to the team" in draft.questions
+
+
+def test_tasks_with_their_own_issue_or_pr_stay_apart():
+    answer = {**ANSWER, "done": [{"task": "Fixed the login page", "issue": "95", "status": "Done"}, {"task": "Reviewed PR 12", "refs": [{"ref": "PR #12", "status": "Approved"}]}], "plans": []}
+    draft = extract("yesterday: fixed issue 95 login page and reviewed pr 12, approved\nno blockers", client=FakeClient(answer), day=date(2026, 11, 25))
+    assert len(draft.done) == 2
+
+
+def test_a_status_in_the_next_sentence_belongs_to_the_pr_before_it():
+    answer = {**ANSWER, "done": [{"task": "Opened PR 1008 for the booking date fix", "refs": [{"ref": "PR #1008", "status": "Merged"}]}], "plans": []}
+    notes = "Yesterday:\n- Opened PR 1008 for the booking date fix. It was reviewed and merged yesterday afternoon.\nno blockers"
+    draft = extract(notes, client=FakeClient(answer), day=date(2026, 11, 25))
+    assert draft.done[0].ref_statuses == {"PR #1008": "Merged"}
+    assert not asked(draft, "What is the status") and not asked(draft, "may be missing")
+    # the same with the number written again: only its status, which the report shows
+    draft = extract(notes.replace("It was", "PR-1008 was"), client=FakeClient(answer), day=date(2026, 11, 25))
+    assert draft.done[0].ref_statuses == {"PR #1008": "Merged"} and not asked(draft, "may be missing")
+
+
+def test_none_under_a_blockers_heading_means_no_blockers():
+    answer = {**ANSWER, "done": [{"task": "Tested the password reset flow locally"}], "plans": [{"task": "Deploy the updated results"}], "blockers": [], "no_blockers": True}
+    notes = "• :calendar: Yesterday\n◦ Tested the password reset flow locally\n• :dart: Today\n◦ Deploy the updated results\n• Blockers / Notes.\n◦ None."
+    draft = extract(notes, client=FakeClient(answer), day=date(2026, 11, 25))
+    assert draft.no_blockers and not asked(draft, "Do you have any blockers") and not asked(draft, "may be missing")
+    # "None" under another heading isn't about blockers
+    draft = extract(notes.replace("Blockers / Notes.\n◦ None.", "Notes:\n◦ None."), client=FakeClient(answer), day=date(2026, 11, 25))
+    assert not draft.no_blockers
 
 
 def test_a_blocker_is_never_hidden_by_none():
@@ -889,3 +1040,82 @@ def test_a_rule_about_a_part_still_to_fill_in_isnt_a_point_of_its_own():
     assert points_to_check([], [placeholder], edited=False) == ["Concrete tasks: Vague placeholders. \"[add the title]\""]  # nothing open asks for it
     blockers = CheckResult(rule_id="real_blockers", title="Real blockers", status="FAIL", where='"[add your blockers, or None]"', message="No blockers.")
     assert points_to_check(questions, [blockers], edited=True) == [*questions, "Real blockers: No blockers. \"[add your blockers, or None]\""]  # asked about a title only
+
+
+def test_other_answers_still_find_a_task_its_exact_answer_reworded():
+    answer = {**ANSWER_NO_DAYS, "plans": [{"task": "Continue notification feature", "issue": "", "refs": []}], "others": []}
+    draft = extract(
+        NOTES_NO_DAYS + "\ncontinue notification feature", client=FakeClient(answer), day=date(2026, 11, 25),
+        exact={"Continue notification feature": "Add the email notifications"},
+        days={"Continue notification feature": "Done already"}, issues={"Continue notification feature": "125"},
+    )
+    moved = next(item for item in draft.done if item.task == "Add the email notifications")
+    assert moved.issue == "125" and not draft.plans and not asked(draft, "Is this a plan, or is it done already?")
+
+
+def test_done_already_is_the_tasks_status():
+    draft = extract(NOTES_NO_DAYS, client=FakeClient(ANSWER_NO_DAYS), day=date(2026, 11, 25), days={"Address review comments on PR 215": "Done already"})
+    assert draft.done[-1].status == "Done" and not asked(draft, "What is the status (Done or In progress)?")
+
+
+def test_had_is_a_meeting_only_right_before_one():
+    from checker.writer import MEETING
+
+    assert MEETING.search("Had a sync with QA about the release") and MEETING.search("Attended the daily meeting")
+    assert not MEETING.search("Had to fix the session timeout bug")
+
+
+def test_done_and_plan_headings_place_the_tasks_on_a_day():
+    from checker.writer import DAY_WORD
+
+    assert DAY_WORD.search("Done:\n- fixed login redirect\nPlan:\n- write unit tests\nBlockers: none")
+    assert DAY_WORD.search("Monday: fixed login redirect") and not DAY_WORD.search("fixed login redirect\nwrite unit tests")
+
+
+def test_a_vague_task_with_an_apostrophe_is_asked_too():
+    from checker.points import vague_asks
+    from checker.result import CheckResult
+
+    failed = CheckResult("concrete_tasks", "Each task says what was done", "FAIL", message="The task 'Update the user's settings' is vague.")
+    assert vague_asks([], [failed], ["Update the user's settings"]) == ["What exactly was done, or will be done? Update the user's settings"]
+
+
+def test_a_secret_in_an_answer_is_never_sent():
+    with pytest.raises(WriterError, match="An answer you gave"):
+        extract(NOTES, client=FakeClient(ANSWER), titles={"issue-1": "Fix"}, exact={"issue-1": "use key ghp_" + "a" * 36})
+
+
+def test_one_line_with_a_done_and_an_unfinished_task_stays_two():
+    answer = {**ANSWER, "done": [{"task": "Fixed the header", "status": "Done"}, {"task": "Started the footer redesign", "status": "In progress"}]}
+    draft = extract("yesterday: fixed the header and started the footer redesign\nno blockers", client=FakeClient(answer), day=date(2026, 11, 25))
+    assert [(item.task, item.status) for item in draft.done] == [("Fixed the header", "Done"), ("Started the footer redesign", "In progress")]
+    # the same when the AI gives the finished part no status: the second part's status isn't put on both
+    answer["done"][0]["status"] = ""
+    draft = extract("yesterday: fixed the header and started the footer redesign\nno blockers", client=FakeClient(answer), day=date(2026, 11, 25))
+    assert [item.task for item in draft.done] == ["Fixed the header", "Started the footer redesign"]
+
+
+def test_an_answer_that_matches_no_task_is_kept_and_asked_about():
+    draft = extract(
+        NOTES_NO_DAYS, client=FakeClient(ANSWER_NO_DAYS), day=date(2026, 11, 25),
+        exact={"Continue notification feature": "Add the email notifications"}, issues={"https://docs.example.com/spec": "5"},
+    )
+    assert "Which task is this answer for? It matches none in the report: Continue notification feature (Add the email notifications); https://docs.example.com/spec (issue-5)" in draft.questions
+    assert "Add the email notifications" in draft.notes and "issue-5" in draft.notes
+
+
+def test_a_task_that_only_names_a_meeting_word_isnt_a_meeting():
+    from checker.writer import MEETING
+
+    assert MEETING.search("Attended the daily meeting and shared the status") and MEETING.search("Took part in the sprint planning")
+    assert not MEETING.search("Joined the sessions table with users for the report query")
+    assert not MEETING.search("Go to production after the demos feature passes QA")
+
+
+def test_finished_work_or_no_blockers_never_asks_is_this_a_blocker():
+    answer = {**ANSWER, "done": [{"task": "Fixed checkout where the coupon wasn't applied"}], "plans": [{"task": "Write unit tests"}], "blockers": [], "no_blockers": True}
+    draft = extract("yesterday: fixed checkout where the coupon wasn't applied\ntoday: write unit tests\nblocker: none", client=FakeClient(answer), day=date(2026, 11, 25))
+    assert not asked(draft, "Is this a blocker?")
+    draft = extract(NOTES_NO_DAYS.replace("\nreviewer has not provided feedback yet", "\nfixed checkout where the coupon wasn't applied"), day=date(2026, 11, 25),
+                    client=FakeClient({**ANSWER_NO_DAYS, "done": [*ANSWER_NO_DAYS["done"], {"task": "Fixed checkout where the coupon wasn't applied"}], "others": []}))
+    assert not asked(draft, "Is this a blocker?")

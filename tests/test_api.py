@@ -91,7 +91,7 @@ def no_ai(monkeypatch):
     The AI's sorting of the notes, without calling Groq.
     """
 
-    def extract(notes, day: date, first_section: str, titles=None, done_statuses=None):
+    def extract(notes, day: date, first_section: str, titles=None, done_statuses=None, **_):
         return Draft(done=[Task("Fixed the login page", status="Merged")], plans=[Task("Write the tests")], no_blockers=True, notes=notes)
 
     monkeypatch.setattr(main, "extract", extract)
@@ -140,7 +140,7 @@ def test_the_ai_work_holds_no_database_connection(client, monkeypatch):
     monkeypatch.setattr(pool, "putconn", give_back)
     in_use = lambda: out[0]  # noqa: E731
 
-    def extract(notes, day: date, first_section: str, titles=None, done_statuses=None):
+    def extract(notes, day: date, first_section: str, titles=None, done_statuses=None, **_):
         taken.append(in_use())
         return Draft(done=[Task("Fixed the login page", status="Merged")], plans=[Task("Write the tests")], no_blockers=True, notes=notes)
 
@@ -674,7 +674,7 @@ def test_a_teams_report_opens_read_only_for_its_manager(client):
 def test_failed_rules_are_hints_and_titles_reach_the_writer(client, monkeypatch):
     seen = {}
 
-    def extract(notes, day: date, first_section: str, titles=None, done_statuses=None):
+    def extract(notes, day: date, first_section: str, titles=None, done_statuses=None, **_):
         seen["titles"], seen["notes"], seen["statuses"] = titles, notes, done_statuses
         return Draft(done=[Task("Fixed the login page", status="Merged")], plans=[Task("Write the tests")], no_blockers=True, notes=notes)
 

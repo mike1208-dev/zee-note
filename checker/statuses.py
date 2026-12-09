@@ -9,6 +9,7 @@ from difflib import get_close_matches
 
 WORDS = {
     "Merged": r"\bmerged\b|マージ(?:済|した|しました|完了|されました)",
+    "Approved": r"\bapproved\b|承認(?:済|した|しました)",  # a PR someone reviewed and approved: its status, nothing more to ask
     "In review": r"\b(?:waiting for|awaiting|under|pending) (?:\w+ )?review\b|\breview\b|レビュー(?:中|待ち)",
     "In progress": r"\bin progress\b|\bwip\b|\bongoing\b|\bworking on\b|\binvestigating\b|\bunfinished\b|\bstarted\b|\bstill (?:on|doing|open)\b|\bci is running\b"
     r"|\bnot (?:finished|done|complete)\b|\bnot merged\b|\bincomplete\b|\bunmerged\b|進行中|対応中|作業中|未完了|未対応|未修正",
@@ -18,7 +19,7 @@ WORDS = {
     "Done": r"\b(?:done|finished|completed?|fixed|deployed|shipped|released|passed|pass|solved|resolved|verified)\b|\bit work(?:s|ed)\b|\bworks (?:now|well|fine)\b|\blooks? (?:ok|good)\b"
     r"|✅|完了|修正した|修正しました|対応済|問題なし",
 }
-PR_STATUSES = {"Merged", "In review", "Draft", "Closed", "Open"}
+PR_STATUSES = {"Merged", "Approved", "In review", "Draft", "Closed", "Open"}
 FINISHED = {"Merged", "Done"}
 NOT = r"\b(?:not|never|no|cannot|without)\b|n['’]t\b|\b(?:isnt|wasnt|havent|hasnt|didnt)\b"
 # In Japanese the "not" comes around the word: 未完了, 完了していない, 完了できていない, 完了はしていない,
@@ -130,13 +131,23 @@ def _evidence(found) -> Evidence:
 DAY_WORDS = re.compile(r"(?i)^\W*(?:(?:yesterday|today|this (?:morning|afternoon|evening|week)|last week|(?:the )?weekend)\b|昨日|今日)")
 
 
+# The start of a sentence about the PR or issue just named, with no number of its own
+BACK = re.compile(r"(?i)\W*(?:it|this|that|they|the (?:pr|pull request|issue|ticket|fix|change)s?)\s+(?:was|is|were|are|has|have|got|had|been|now|also|then|finally|already)\b")
+
+
 def by_number(notes: str) -> dict[str, Evidence]:
     """
     The statuses the notes give to each PR or issue number.
     """
     result: dict[str, Evidence] = {}
+    last = ""  # the number the sentence before ends with
     for sentence in sentences(_fix_typos(notes)):
         all_mentions, active = mentions(sentence), []
+        # "Opened PR 1008. It was reviewed and merged": a sentence that points back gives its status to that number
+        if not all_mentions and last and BACK.match(sentence):
+            result[last].add(_evidence(_find(sentence)))
+            continue
+        last = all_mentions[-1].number if all_mentions else ""
         start, waiting = 0, []
         for clause in re.split(r"(,|、|\bbut\b|\s/\s)", sentence):
             numbers = [item for item in all_mentions if start <= item.position < start + len(clause)]
@@ -227,7 +238,8 @@ def check(status: str, numbers: list[str], task: str, notes: str, known: dict[st
     given = Evidence()
     for number in numbers:
         given.add(known.get(number, Evidence()))
-    if given.said & given.denied & FINISHED and not given.said & (PR_STATUSES - {"Merged"}):
+    # approved but not merged still says both about merging
+    if given.said & given.denied & FINISHED and not given.said & (PR_STATUSES - {"Merged", "Approved"}):
         return "conflict"
     if status in given.denied:
         return ""
