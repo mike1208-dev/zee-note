@@ -194,7 +194,7 @@ export function Questions({ asks, answers, onAnswer, skips, onSkip, open, disabl
                   </span>
                   {/* not needed: handled without an answer, and not shown again as a point still open */}
                   <label className="skip">
-                    <input type="checkbox" checked={off} disabled={disabled} onChange={(event) => onSkip(skipId(ask, item), event.target.checked)} /> Skip
+                    <input type="checkbox" checked={off} disabled={disabled} aria-label={`Skip: ${ask.ask}${item ? ` ${item}` : ""}`} onChange={(event) => onSkip(skipId(ask, item), event.target.checked)} /> Skip
                   </label>
                 </span>
                 {CHOICES[ask.ask] ? (

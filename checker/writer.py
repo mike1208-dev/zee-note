@@ -552,14 +552,14 @@ def _join_split(tasks: list[Task], notes: str) -> None:
     i = 0
     while i < len(tasks) - 1:
         first, second = tasks[i], tasks[i + 1]
-        # not with two statuses: "fixed the header and started the footer redesign" is done and in progress, so two
-        plain = all(item.task and not item.issue and not item.refs for item in (first, second)) and not (first.status and second.status and first.status.lower() != second.status.lower())
+        # only when the second part adds no other status: "fixed the header and started the footer redesign" is done and
+        # in progress, so two, even when the AI gives the header no status. The first part's status is the one for both
+        plain = all(item.task and not item.issue and not item.refs for item in (first, second)) and second.status.lower() in ("", first.status.lower())
         line = next((line for line in lines if all(_covered(item.task, line) > 0.8 for item in (first, second))), "") if plain else ""
         before, after = (re.split(r"(?i)\band\b", line, maxsplit=1) + [""])[:2] if line else ("", "")
         if line and _covered(first.task, before) > 0.8 and _covered(second.task, after) > 0.8 and not re.search(r"[,;]", line):
             rest = second.task if re.match(r"[A-Z]{2,}|[A-Z][a-z]*[A-Z]", second.task) else second.task[:1].lower() + second.task[1:]
             first.task = f"{first.task.rstrip(' .')} and {rest}"
-            first.status = first.status or second.status
             del tasks[i + 1]
         else:
             i += 1

@@ -1089,6 +1089,10 @@ def test_one_line_with_a_done_and_an_unfinished_task_stays_two():
     answer = {**ANSWER, "done": [{"task": "Fixed the header", "status": "Done"}, {"task": "Started the footer redesign", "status": "In progress"}]}
     draft = extract("yesterday: fixed the header and started the footer redesign\nno blockers", client=FakeClient(answer), day=date(2026, 11, 25))
     assert [(item.task, item.status) for item in draft.done] == [("Fixed the header", "Done"), ("Started the footer redesign", "In progress")]
+    # the same when the AI gives the finished part no status: the second part's status isn't put on both
+    answer["done"][0]["status"] = ""
+    draft = extract("yesterday: fixed the header and started the footer redesign\nno blockers", client=FakeClient(answer), day=date(2026, 11, 25))
+    assert [item.task for item in draft.done] == ["Fixed the header", "Started the footer redesign"]
 
 
 def test_an_answer_that_matches_no_task_is_kept_and_asked_about():
