@@ -292,6 +292,21 @@ def test_my_reports_come_a_page_at_a_time(client):
     assert other.status_code == 404  # not her report
 
 
+def test_one_teams_reports_and_those_of_teams_i_left(client):
+    mike = sign_in(client, "mike")
+    cova, ai = team_id(client, mike, "Cova Team"), team_id(client, mike, "AI-Training Team")
+    commity = team_id(client, sign_in(client, "illia"), "Commity Team")
+    for team in (cova, ai):  # two teams on the same day: the page goes on by day and id
+        client.post("/api/reports", headers=mike, json={"team_id": team, "day": DAY, "text": "- **Today** x"})
+    with db.connect(client.app.state.database_url) as conn:  # a report of a team Mike isn't in any more
+        conn.execute("insert into reports (email, team_id, day, notes, text) values ('mike@zeenote.ai', %s, %s, '', 'old')", (commity, DAY))
+    mine = client.get(f"/api/reports?team_id={cova}", headers=mike).json()
+    assert sorted(row["team_id"] for row in mine) == sorted([cova, commity])  # not the AI-Training one
+    first = client.get("/api/reports?limit=1", headers=mike).json()
+    rest = client.get(f"/api/reports?limit=5&before={first[0]['id']}", headers=mike).json()
+    assert len(first) == 1 and len(rest) == 2 and first[0]["id"] not in {row["id"] for row in rest}
+
+
 def test_saved_reports_are_only_mine(client):
     mike, lina = sign_in(client, "mike"), sign_in(client, "lina")
     app_team = team_id(client, mike, "Cova Team")

@@ -670,8 +670,9 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
             where += " and (day, reports.id) < (%s, %s)"
             values += [last["day"], last["id"]]
         if team_id is not None:
-            where += " and (team_id = %s or team_id not in (select team_id from members where email = %s))"
-            values += [team_id, user["email"]]
+            # "left" as the team menu has it (teams_of): the owner's menu has every team of the company
+            where += " and (team_id = %s or team_id <> all(%s))"
+            values += [team_id, [team["id"] for team in teams_of(conn, user)]]
         rows = conn.execute(
             "select reports.id, day, team_id, teams.name as team, substr(text, 1, 300) as text, " + UTC_TIME.format("created_at") + " as created_at"
             f" from reports join teams on teams.id = team_id where {where} order by day desc, reports.id desc limit %s",

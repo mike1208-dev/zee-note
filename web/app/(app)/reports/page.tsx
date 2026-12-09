@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, type ReportRow } from "@/lib/api";
 import { tasksOf } from "@/lib/reports";
 import { useSession } from "@/lib/session";
@@ -22,19 +22,23 @@ export default function ReportsPage() {
   // with several teams, the list shows the team chosen in the menu, and the reports of teams the person has left
   const forTeam = teams.length > 1 ? team?.id : undefined;
 
+  // the team on screen now: a reply for a team that's no longer chosen is dropped, so it never shows under another team
+  const teamNow = useRef(forTeam);
+  useEffect(() => {
+    teamNow.current = forTeam;
+  }, [forTeam]);
+
   // one more than a page, to know whether there are older ones without asking again
   const load = (before?: number) =>
-    api<ReportRow[]>(`/reports?limit=${PAGE + 1}${before ? `&before=${before}` : ""}${forTeam ? `&team_id=${forTeam}` : ""}`).then((page) => {
-      setMore(page.length > PAGE);
-      return page.slice(0, PAGE);
-    });
+    api<ReportRow[]>(`/reports?limit=${PAGE + 1}${before ? `&before=${before}` : ""}${forTeam ? `&team_id=${forTeam}` : ""}`);
 
   useEffect(() => {
     let stale = false; // another team chosen before the reply came
     load()
       .then((page) => {
         if (stale) return;
-        setList({ of: forTeam, rows: page });
+        setList({ of: forTeam, rows: page.slice(0, PAGE) });
+        setMore(page.length > PAGE);
         setError("");
       })
       .catch((e) => !stale && setError(e.message));
@@ -45,12 +49,15 @@ export default function ReportsPage() {
   }, [forTeam]);
 
   async function older() {
+    const of = forTeam;
     setLoading(true);
     try {
       const page = await load(rows!.at(-1)!.id);
-      setList({ of: forTeam, rows: [...rows!, ...page] });
+      if (teamNow.current !== of) return; // another team was chosen while it loaded: its own list is shown
+      setList((now) => (now && now.of === of ? { of, rows: [...now.rows, ...page.slice(0, PAGE)] } : now));
+      setMore(page.length > PAGE);
     } catch (e) {
-      setError((e as Error).message);
+      if (teamNow.current === of) setError((e as Error).message);
     } finally {
       setLoading(false);
     }
