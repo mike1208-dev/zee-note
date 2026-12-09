@@ -76,7 +76,6 @@ def split_point(point: str) -> dict:
 
 
 EXACT = "What exactly was done, or will be done?"
-QUOTED = re.compile(r"['\"‘“]([^'\"‘’“”]{3,200})['\"’”]")
 
 
 def vague_asks(questions: list[str], results, tasks: list[str]) -> list[str]:
@@ -84,13 +83,9 @@ def vague_asks(questions: list[str], results, tasks: list[str]) -> list[str]:
     The questions, with the tasks a failed concrete_tasks rule quotes asked about as the writer asks: "What exactly was
     done, or will be done?". So a vague task is fixed in step 2, before the report, and not only found after it.
     """
-    quoted = [
-        text.strip(" .").lower()
-        for result in results
-        if result.rule_id == "concrete_tasks" and result.status not in (PASS, SKIP)
-        for text in QUOTED.findall(f"{result.message} {result.where}")
-    ]
-    found = [task for task in tasks if task.strip(" .").lower() in quoted]
+    said = " ".join(f"{result.message} {result.where}" for result in results if result.rule_id == "concrete_tasks" and result.status not in (PASS, SKIP))
+    # each task looked for in quotes, as it is: a task with an apostrophe, "Update the user's settings", is quoted too
+    found = [task for task in tasks if task.strip(" .") and re.search(rf"(?i)['\"‘“]{re.escape(task.strip(' .'))}\.?['\"’”]", said)]
     if not found:
         return questions
     old = next((question for question in questions if question.startswith(EXACT + " ")), None)

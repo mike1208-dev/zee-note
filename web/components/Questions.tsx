@@ -132,9 +132,10 @@ export function Questions({ asks, answers, onAnswer, skips, onSkip, open, disabl
   const count = questions.reduce((sum, ask) => sum + rowsOf(ask).length, 0);
   const skipped = (ask: Ask, item: string) => Boolean(skips[skipId(ask, item)]);
   // nothing to ask is a step of its own too: Write report shows the report, so each button does one thing. Every item
-  // answered or skipped is done too
-  const handled = asks.every((ask, i) => ask.hint || ask.notice || rowsOf(ask).every((item, j) => skipped(ask, item) || answered(ask, i, j) || solved(ask, item)));
-  const done = count === 0 || handled || (open !== null && open.every((ask) => ask.hint || ask.notice || ask.items.every((item) => skipped(ask, item))));
+  // answered or skipped is done too. Once the report is written, only what it no longer asks is answered: the checker may
+  // not take an answer, such as an issue with no number
+  const handled = asks.every((ask, i) => ask.hint || ask.notice || rowsOf(ask).every((item, j) => skipped(ask, item) || (open === null ? answered(ask, i, j) : solved(ask, item))));
+  const done = count === 0 || handled || (open !== null && open.every((ask) => ask.hint || ask.notice || rowsOf(ask).every((item) => skipped(ask, item))));
 
   // A title that can't be one stops the writing, with the cursor in its box
   function write() {

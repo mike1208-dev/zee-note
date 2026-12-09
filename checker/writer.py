@@ -303,9 +303,9 @@ def extract(
     if basic_checks.no_secrets(notes, {}).status != PASS:
         raise WriterError("The notes may contain a key or password, so they weren't sent to the AI service. Remove it and try again.")
     # the title answers go into the report and the saved notes too, each with its item, so they're checked the same way
-    given = {**(titles or {}), **(exact or {})}
-    if given and basic_checks.no_secrets("\n".join(f"{key}: {value}" for key, value in given.items()), {}).status != PASS:
-        raise WriterError("A title you gave may contain a key or password, so the report wasn't written. Remove it and try again.")
+    for given in (titles, exact):  # apart, so one with the same key never hides the other
+        if given and basic_checks.no_secrets("\n".join(f"{key}: {value}" for key, value in given.items()), {}).status != PASS:
+            raise WriterError("An answer you gave may contain a key or password, so the report wasn't written. Remove it and try again.")
     # triple quotes in the notes would end them early in the prompt
     prompt = (SHORT_PROMPT if model == local_model.MODEL_ID else PROMPT).format(notes=notes.replace('"""', "'''"), **_days(day or date.today(), first_section))
     try:
@@ -369,11 +369,18 @@ REMARK = re.compile(
 )
 # A meeting someone attended is over once it's in the notes: it has no status to ask about
 MEETING = re.compile(
-    r"(?i)^(?:attend(?:ed)?|join(?:ed)?|had|have|t(?:ook|ake) part in|participat(?:ed|e) in|went to|go to)\b.*\b(?:meetings?|stand-?ups?|calls?|syncs?|demos?|sessions?|trainings?"
-    r"|workshops?|interviews?|retros?|retrospectives?|1on1s?|one-on-ones?|scrums?|plannings?)\b"
+    r"(?i)^(?:(?:attend(?:ed)?|join(?:ed)?|t(?:ook|ake) part in|participat(?:ed|e) in|went to|go to)\b.*"
+    # "had" only right before the meeting: "Had a sync with QA", but not "Had to fix the session timeout bug"
+    r"|ha(?:d|ve)\s+(?:a|an|the|our|my|this|today['’]s)\s+(?:[\w-]+\s+){0,2})"
+    r"\b(?:meetings?|stand-?ups?|calls?|syncs?|demos?|sessions?|trainings?|workshops?|interviews?|retros?|retrospectives?|1on1s?|one-on-ones?|scrums?|plannings?)\b"
 )
 # Words that place work on a day: without any, the notes don't say what was done and what is planned
-DAY_WORD = re.compile(r"(?i)\b(?:yesterday|yday|ytd|today|tdy|tomorrow|tmrw|weekend|this (?:morning|afternoon|week)|last week)\b|昨日|今日|明日")
+# A heading such as "Done:" or "Plan:", or a weekday, places them too
+DAY_WORD = re.compile(
+    r"(?i)\b(?:yesterday|yday|ytd|today|tdy|tomorrow|tmrw|weekend|this (?:morning|afternoon|week)|last week"
+    r"|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b|昨日|今日|明日"
+    r"|(?m:^[^\w\n]*(?:done|completed|finished|plans?|planned|next|to-?do|in progress)\s*:)"
+)
 # A past verb at the start of a task: work that is done
 PAST = re.compile(r"(?i)(?:\w{3,}ed|wrote|ran|met|sent|built|found|made|did|took|gave|got|went|had)\b")
 # A line that sounds like something holds the work up
@@ -676,8 +683,12 @@ def check_facts(
 
     # The answers that give a task clearer words or its issue: code puts each on its task, as with the titles. Each
     # is kept with the notes too, so the checks of words and numbers know it
+    renamed: dict[str, Task] = {}  # the tasks the exact answers reworded, by the words their questions showed
+
     def task_of(key: str) -> Task | None:  # the task the question showed, though the AI may word it differently this time
         key = key.strip()
+        if key in renamed:
+            return renamed[key]
         if found := next((item for item in tasks if key in (item.task, f"issue-{item.issue}", *item.refs)), None):
             return found
         if re.fullmatch(r"(?i)(?:issue-|pr #)\d+|https?://\S+", key):
@@ -688,6 +699,7 @@ def check_facts(
     for key, text in (exact or {}).items():
         text = text.strip()
         if text and not title_problem(text) and (item := task_of(key)):
+            renamed[key.strip()] = item  # its other answers, given to the words the question showed, still find it
             item.task = text[:1].upper() + text[1:]
             worded += f"\n{key}: {text}"
     for key, answer in (issues or {}).items():
@@ -711,6 +723,7 @@ def check_facts(
                 item.task = own_title(number, notes)  # or none, so its title is asked for
     # Done already or a plan for today, and whether a line is a blocker: said by the person, so they're never asked again
     placed: set[int] = set()
+    said_done: set[int] = set()
     for key, answer in (days or {}).items():
         if not (item := task_of(key)) or not answer.strip():
             continue
@@ -721,6 +734,9 @@ def check_facts(
             target.append(item)
             if not done:
                 item.status, item.ref_statuses = "", {}  # a plan has no status yet
+        if done and not item.status:
+            item.status = "Done"  # "Done already" is its status, so it isn't asked again
+            said_done.add(id(item))
         placed.add(id(item))
         worded += f"\n{key}: {'done already' if done else 'a plan for today'}"
     blocker_said = {key.strip().lower() for key in (blockers or {})}
@@ -767,7 +783,7 @@ def check_facts(
     names = {name.lower(): name for name in statuses.WORDS}
     # The status answers, to their tasks: the person said it, so it stands. A task the AI put among the notes or blockers
     # this time goes back to the done ones, and the answer never becomes a note of its own
-    answered: set[int] = set()
+    answered: set[int] = {id(item) for item in draft.done if id(item) in said_done}
     unmatched = []
     for key, answer in (done_statuses or {}).items():
         status = names.get(answer.strip().lower(), "")
@@ -777,7 +793,8 @@ def check_facts(
         # the issue of the notes' line the task came from, as the AI may reword "Add booking validation" this time
         numbers = {number for line in notes.splitlines() if _covered(key, line) > 0.8 for number in re.findall(r"(?i)\bissue[\s-]*#?(\d+)", line)}
         numbers |= set(re.findall(r"(?i)^issue-(\d+)$", key.strip()))
-        task = next((item for item in draft.done if key in (item.task, f"issue-{item.issue}") or same(item.task)), None)
+        task = renamed.get(key.strip()) if renamed.get(key.strip()) in draft.done else None
+        task = task or next((item for item in draft.done if key in (item.task, f"issue-{item.issue}") or same(item.task)), None)
         task = task or (next((item for item in draft.done if item.issue == next(iter(numbers))), None) if len(numbers) == 1 else None)
         if not task:
             for name in ("others", "blockers"):

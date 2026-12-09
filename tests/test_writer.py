@@ -1040,3 +1040,46 @@ def test_a_rule_about_a_part_still_to_fill_in_isnt_a_point_of_its_own():
     assert points_to_check([], [placeholder], edited=False) == ["Concrete tasks: Vague placeholders. \"[add the title]\""]  # nothing open asks for it
     blockers = CheckResult(rule_id="real_blockers", title="Real blockers", status="FAIL", where='"[add your blockers, or None]"', message="No blockers.")
     assert points_to_check(questions, [blockers], edited=True) == [*questions, "Real blockers: No blockers. \"[add your blockers, or None]\""]  # asked about a title only
+
+
+def test_other_answers_still_find_a_task_its_exact_answer_reworded():
+    answer = {**ANSWER_NO_DAYS, "plans": [{"task": "Continue notification feature", "issue": "", "refs": []}], "others": []}
+    draft = extract(
+        NOTES_NO_DAYS + "\ncontinue notification feature", client=FakeClient(answer), day=date(2026, 11, 25),
+        exact={"Continue notification feature": "Add the email notifications"},
+        days={"Continue notification feature": "Done already"}, issues={"Continue notification feature": "125"},
+    )
+    moved = next(item for item in draft.done if item.task == "Add the email notifications")
+    assert moved.issue == "125" and not draft.plans and not asked(draft, "Is this a plan, or is it done already?")
+
+
+def test_done_already_is_the_tasks_status():
+    draft = extract(NOTES_NO_DAYS, client=FakeClient(ANSWER_NO_DAYS), day=date(2026, 11, 25), days={"Address review comments on PR 215": "Done already"})
+    assert draft.done[-1].status == "Done" and not asked(draft, "What is the status (Done or In progress)?")
+
+
+def test_had_is_a_meeting_only_right_before_one():
+    from checker.writer import MEETING
+
+    assert MEETING.search("Had a sync with QA about the release") and MEETING.search("Attended the daily meeting")
+    assert not MEETING.search("Had to fix the session timeout bug")
+
+
+def test_done_and_plan_headings_place_the_tasks_on_a_day():
+    from checker.writer import DAY_WORD
+
+    assert DAY_WORD.search("Done:\n- fixed login redirect\nPlan:\n- write unit tests\nBlockers: none")
+    assert DAY_WORD.search("Monday: fixed login redirect") and not DAY_WORD.search("fixed login redirect\nwrite unit tests")
+
+
+def test_a_vague_task_with_an_apostrophe_is_asked_too():
+    from checker.points import vague_asks
+    from checker.result import CheckResult
+
+    failed = CheckResult("concrete_tasks", "Each task says what was done", "FAIL", message="The task 'Update the user's settings' is vague.")
+    assert vague_asks([], [failed], ["Update the user's settings"]) == ["What exactly was done, or will be done? Update the user's settings"]
+
+
+def test_a_secret_in_an_answer_is_never_sent():
+    with pytest.raises(WriterError, match="An answer you gave"):
+        extract(NOTES, client=FakeClient(ANSWER), titles={"issue-1": "Fix"}, exact={"issue-1": "use key ghp_" + "a" * 36})
