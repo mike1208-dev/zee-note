@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { api, STOPPED, type Checked, type Layout, type MySettings, type RuleResult, type SavedTemplate, type Written } from "@/lib/api";
+import { api, STOPPED, type Ask, type Checked, type Layout, type MySettings, type RuleResult, type SavedTemplate, type Written } from "@/lib/api";
 import { copyReport } from "@/lib/copy";
 import { draftKey, loadDraft, removeDraft, saveDraft, today } from "@/lib/drafts";
 import { useSession } from "@/lib/session";
@@ -68,6 +68,7 @@ export default function WritePage() {
   const [hours, setHours] = useState<[string, string]>(["", ""]);
   const [mine, setMine] = useState({ reviewer: "", repo: "", greeting: "" });
   const [busy, setBusy] = useState<"" | "checking" | "writing">("");
+  const [checkFrom, setCheckFrom] = useState<"notes" | "questions">("notes"); // the button that started the check: Stop shows there
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState("");
   const [failed, setFailed] = useState<"" | "checking" | "writing">(""); // the step the error is from
@@ -209,7 +210,7 @@ export default function WritePage() {
     setFailed(step);
   }
 
-  // own: the answers the API gives to their tasks itself, by their item (titles, done_statuses, exact, issues, pulls)
+  // own: the answers the API gives to their tasks itself, by their item (titles, done_statuses, exact, issues)
   async function writeReport(answered: string[], own: Record<string, Record<string, string>>, check_ai: boolean, signal: AbortSignal) {
     const number = (value: string) => (value === "" ? null : Number(value));
     return api<Written>("/reports/write", {
@@ -220,9 +221,10 @@ export default function WritePage() {
   }
 
   // First the notes are checked. With nothing to ask, the report is ready; otherwise the questions come first
-  async function checkNotes(event?: React.FormEvent) {
+  async function checkNotes(event?: React.FormEvent, from: "notes" | "questions" = "notes") {
     event?.preventDefault();
     if (!settingsOk()) return;
+    setCheckFrom(from);
     setBusy("checking");
     setError("");
     setFailed("");
@@ -267,7 +269,6 @@ export default function WritePage() {
       done_statuses: doneStatusesOf(asks, answers),
       exact: answersTo(BY_ITEM.exact, asks, answers),
       issues: answersTo(BY_ITEM.issues, asks, answers),
-      pulls: answersTo(BY_ITEM.pulls, asks, answers),
     };
     // no answers, and the same settings: the report Check notes wrote is the one, at once and without the AI
     if (!answered.length && Object.values(own).every((given) => !Object.keys(given).length) && askedWith.current === settingsNow()) {
@@ -368,8 +369,10 @@ export default function WritePage() {
   const longDay = day ? new Date(`${day}T00:00`).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" }) : "";
   const run = checked?.rules.filter((rule) => rule.status !== "SKIP") ?? [];
   const passed = run.filter((rule) => rule.status === "PASS").length;
-  // the points that aren't questions (the API gives each point its ask, in the same order); without the questions, all
-  const openPoints = checked?.points.filter((_, i) => !asked || checked.asks[i]?.hint) ?? [];
+  // the points that aren't questions (the API gives each point its ask, in the same order), and the questions that came
+  // up only with the written report, such as the status of a PR the AI found this time; without the questions, all
+  const isNew = (ask: Ask) => !asked!.asks.some((old) => old.ask === ask.ask && ask.items.every((item) => old.items.includes(item)));
+  const openPoints = checked?.points.filter((_, i) => !asked || checked.asks[i]?.hint || (checked.asks[i] && !checked.asks[i].notice && isNew(checked.asks[i]))) ?? [];
 
   return (
     <>
@@ -426,7 +429,7 @@ export default function WritePage() {
                 {/* while checking, the same place stops it. Only "Stop": the report card below shows that it's checking.
                     Two buttons with their own keys, never one that changes: the click on Stop ends the check, the page
                     draws Check notes again before the click is done, and the browser would take it as a submit */}
-                {busy === "checking" ? (
+                {busy === "checking" && checkFrom === "notes" ? (
                   <button key="stop" type="button" className="btn" onClick={(event) => { event.preventDefault(); stop(); }}>
                     <Icon name="stop" size={12} /> Stop
                   </button>
@@ -448,7 +451,31 @@ export default function WritePage() {
             {/* the notes stay editable: Check notes again asks again */}
             {asked && (
               <Questions asks={asked.asks} answers={answers} onAnswer={(key, value) => setAnswers({ ...answers, [key]: value })} open={checked?.asks ?? null}
-                disabled={writing} writing={busy === "writing"} onWrite={writeWithAnswers} onStop={stop} />
+                disabled={writing} writing={busy === "writing"} onWrite={writeWithAnswers} onStop={stop} onCheck={() => checkNotes(undefined, "questions")}
+                checking={busy === "checking" && checkFrom === "questions"} waiting={busy === "checking"} />
+            )}
+            {/* before the first check too, so the three steps are all on the page; the wait shows here */}
+            {!asked && (
+              <section className="card flush" aria-live="polite">
+                <div className="card-head">
+                  <div className="title-row">
+                    <span className="badge-num">2</span>
+                    <div>
+                      <h2>Questions</h2>
+                      <p className="soft small">What your notes are missing, to answer before the report is written.</p>
+                    </div>
+                  </div>
+                </div>
+                {busy === "checking" ? (
+                  <Waiting title="Checking your notes…" doing="ZeeNote sorts your notes, checks every fact against them, then checks the team's rules." />
+                ) : (
+                  <div className="empty">
+                    <span className="icon-ring"><Icon name="file" size={20} /></span>
+                    <b>Your questions show up here</b>
+                    <span className="small">Click <b>Check notes</b>. ZeeNote asks about anything missing, or says there&apos;s nothing to ask.</span>
+                  </div>
+                )}
+              </section>
             )}
 
             <section className="card flush" aria-live="polite">
@@ -482,14 +509,14 @@ export default function WritePage() {
                   </div>
                 </div>
               )}
-              {busy === "checking" && <Waiting title="Checking your notes…" doing="ZeeNote sorts your notes, checks every fact against them, then checks the team's rules." />}
+              {/* the check's wait shows in the questions step */}
               {busy === "writing" && <Waiting title="Writing your daily report…" doing="ZeeNote adds your answers and writes the report in your team's format." />}
-              {!writing && !written && !error && (
+              {busy !== "writing" && !written && !error && (
                 <div className="empty">
                   <span className="icon-ring"><Icon name="file" size={20} /></span>
-                  <b>{!asked ? "Your report shows up here" : asked.asks.some((ask) => !ask.hint) ? "Answer the questions first" : "Your report is ready"}</b>
+                  <b>{!asked ? "Your report shows up here" : asked.asks.some((ask) => !ask.hint && !ask.notice) ? "Answer the questions first" : "Your report is ready"}</b>
                   <span className="small">
-                    {asked ? <>{asked.asks.some((ask) => !ask.hint) ? "Then click" : "Click"} <b>Write report</b> to see it.</> : <>Write your notes and click <b>Check notes</b>. ZeeNote asks about anything missing, then <b>Write report</b> shows the report.</>}
+                    {asked ? <>{asked.asks.some((ask) => !ask.hint && !ask.notice) ? "Then click" : "Click"} <b>Write report</b> to see it.</> : <>Write your notes and click <b>Check notes</b>. ZeeNote asks about anything missing, then <b>Write report</b> shows the report.</>}
                   </span>
                   {!asked && !notes.trim() && (
                     <button type="button" className="btn sm accent" style={{ marginTop: 10 }} onClick={() => setNotes(SAMPLE)}>

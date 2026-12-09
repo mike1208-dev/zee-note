@@ -34,7 +34,7 @@ from checker.report import count, run_checks  # noqa: E402
 from checker.result import PASS, SKIP  # noqa: E402
 from checker.styles import Style, slugify  # noqa: E402
 from checker.validation import validate_style  # noqa: E402
-from checker.writer import GREETING, UNUSED_RULES, Draft, Layout, Settings, Task, WriterError, extract, render, rules_for_layout, settings_questions, unknown_terms  # noqa: E402
+from checker.writer import GREETING, LONG_DAY_WARNING, UNUSED_RULES, Draft, Layout, Settings, Task, WriterError, extract, render, rules_for_layout, settings_questions, unknown_terms  # noqa: E402
 
 REPO = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+")
 SESSION_DAYS = 14  # a sign-in lasts this long
@@ -135,7 +135,6 @@ class WriteIn(In):
     done_statuses: dict[Annotated[str, Field(max_length=200)], Answer] = Field({}, max_length=50)  # to "What is the status (Done or In progress)?", the same way
     exact: dict[Annotated[str, Field(max_length=200)], Answer] = Field({}, max_length=50)  # to "What exactly was done, or will be done?"
     issues: dict[Annotated[str, Field(max_length=200)], Answer] = Field({}, max_length=50)  # to "Which issue is this (PR) for?"
-    pulls: dict[Annotated[str, Field(max_length=200)], Answer] = Field({}, max_length=50)  # to "Which PR is this issue for?"
     check_ai: bool = True
 
     _day = field_validator("day")(near_today)
@@ -407,8 +406,9 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
             "questions": questions,
             "points": points,
             # each item of a question, to answer on its own. A failed rule is a hint: there's nothing to answer. So are
-            # the rules that couldn't be checked, which didn't fail: skipped, so the page says them apart
-            "asks": [{**split_point(point), "hint": point not in questions, "skipped": point not in questions and bool(NOT_CHECKED.match(point))} for point in points],
+            # the rules that couldn't be checked, which didn't fail: skipped, so the page says them apart. A notice is a
+            # warning in the questions, such as a long day in the settings, with nothing to answer
+            "asks": [{**split_point(point), "hint": point not in questions, "skipped": point not in questions and bool(NOT_CHECKED.match(point)), "notice": bool(LONG_DAY_WARNING.match(point))} for point in points],
             # with the reason and the text it's about, so the page can say what to fix
             "rules": [
                 {"id": result.rule_id, "title": result.title, "status": result.status, "message": result.message, "where": result.where}
@@ -595,7 +595,7 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
         settings = Settings(body.day, reviewer, body.first_section, body.done_hours, body.plan_hours, repo, body.greeting or GREETING)
         notes = "\n".join([body.notes.rstrip(), *[answer.strip() for answer in body.answers if answer.strip()]])
         try:
-            draft = extract(notes, day=body.day, first_section=body.first_section, titles=body.titles, done_statuses=body.done_statuses, exact=body.exact, issues=body.issues, pulls=body.pulls)
+            draft = extract(notes, day=body.day, first_section=body.first_section, titles=body.titles, done_statuses=body.done_statuses, exact=body.exact, issues=body.issues)
         except WriterError as e:
             raise HTTPException(422, str(e)) from e
         text = render(draft, settings, Layout(**data["layout"]))

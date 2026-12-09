@@ -51,7 +51,6 @@ ASKS = (
     "What is the status of the PR (for example Merged or In review)?",
     "Which task is this status for? It matches none in the report:",
     "Which issue is this PR for?",
-    "Which PR is this issue for?",
     "Which issue is this for?",
     "Is this right? It isn't clearly in your notes:",
     "Is this a plan, or is it done already?",

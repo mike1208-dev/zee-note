@@ -510,7 +510,7 @@ def test_settings_that_differ_from_the_notes():
 def test_a_long_day_in_settings_is_asked_about():
     draft = write("fixed the date bug, pr 102 merged. no blockers")  # notes without hours
     ask = settings_questions(draft, Settings(date(2026, 11, 25), reviewer="Sam", done_hours=23.0, plan_hours=8.0))
-    assert ask == ["Settings say 23 hours for Yesterday, which is a long day. Is that right? If not, change it in Report settings."]
+    assert ask == ["Settings say 23 hours for Yesterday, which is a long day. If it's wrong, change it in Report settings."]
     assert not settings_questions(draft, Settings(date(2026, 11, 25), reviewer="Sam", done_hours=12.0, plan_hours=8.0))
 
 
@@ -535,22 +535,27 @@ DONE_PR = [
 ]
 
 
-def test_a_pr_without_an_issue_and_an_issue_without_a_pr_are_asked_about():
+def test_a_pr_without_an_issue_is_asked_about_but_an_issue_without_a_pr_isnt():
     answer = {**ANSWER, "done": DONE_PR, "plans": [{"task": "Add export to CSV", "issue": "135"}]}
     draft = extract(NOTES_PR, client=FakeClient(answer), day=date(2026, 11, 25))
     assert "Which issue is this PR for? PR #140" in draft.questions
-    assert "Which PR is this issue for? issue-130; issue-131" in draft.questions  # only finished work: issue 135 is a plan
+    assert not asked(draft, "Which PR")  # an issue may be done without a PR
 
 
 def test_a_pr_goes_under_the_issue_it_is_for():
     answer = {**ANSWER, "done": DONE_PR, "plans": [{"task": "Add export to CSV", "issue": "135"}]}
-    draft = extract(NOTES_PR, client=FakeClient(answer), day=date(2026, 11, 25), issues={"PR #140": "issue 131"}, pulls={"issue-130": "138"})
-    assert [(item.issue, item.refs, item.ref_statuses) for item in draft.done] == [
-        ("130", ["PR #138"], {"PR #138": "Done"}),  # the task's own status, as for one PR
-        ("131", ["PR #140"], {"PR #140": "Merged"}),
-    ]
-    assert not any(question.startswith(("Which issue is this PR for?", "Which PR is this issue for?")) for question in draft.questions)
-    assert "Issue of PR #140: issue-131" in draft.notes and "PR of issue-130: PR #138" in draft.notes
+    draft = extract(NOTES_PR, client=FakeClient(answer), day=date(2026, 11, 25), issues={"PR #140": "issue 131"})
+    assert [(item.issue, item.refs, item.ref_statuses) for item in draft.done] == [("130", [], {}), ("131", ["PR #140"], {"PR #140": "Merged"})]
+    assert not asked(draft, "Which issue is this PR for?") and "Issue of PR #140: issue-131" in draft.notes
+
+
+def test_a_status_answer_keeps_the_status_of_its_pr():
+    # the task's status was answered, and its PR still shows its own, or is asked for
+    answer = {**ANSWER, "done": [{"task": "Update payment page", "issue": "155", "status": "", "refs": [{"ref": "PR #156", "status": "Merged"}, {"ref": "PR #157", "status": ""}]}], "plans": []}
+    notes = "yesterday issue 155 update payment page, pr 156 merged, pr 157\nno blockers"
+    draft = extract(notes, client=FakeClient(answer), day=date(2026, 11, 25), done_statuses={"Update payment page": "Done"})
+    assert draft.done[0].status == "Done" and draft.done[0].ref_statuses == {"PR #156": "Merged", "PR #157": ""}
+    assert asked(draft, "What is the status of the PR (for example Merged or In review)? Update payment page (PR #157)")
 
 
 def test_work_without_an_issue_is_asked_about_and_given_one():

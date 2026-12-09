@@ -4,6 +4,7 @@ import { useState } from "react";
 import type { Ask } from "@/lib/api";
 import { Icon } from "@/components/Icon";
 import { Select } from "@/components/Select";
+import { Spinner } from "@/components/Spinner";
 
 const rowsOf = (ask: Ask) => (ask.items.length ? ask.items : [""]);
 
@@ -21,7 +22,6 @@ const STATUS = "What is the status (Done or In progress)?";
 export const BY_ITEM = {
   exact: "What exactly was done, or will be done?",
   issues: ["Which issue is this PR for?", "Which issue is this for?"],
-  pulls: "Which PR is this issue for?",
 } as const;
 const OWN_WAY = new Set<string>([TITLE, STATUS, ...Object.values(BY_ITEM).flat()]);
 
@@ -39,7 +39,7 @@ const problemOf = (ask: Ask, answer: string | undefined) => (ask.ask === TITLE &
 // (titles, statuses, BY_ITEM) and the rules' hints
 export function answersAsNotes(asks: Ask[], answers: Record<string, string>): string[] {
   return asks.flatMap((ask, i) =>
-    ask.hint || OWN_WAY.has(ask.ask)
+    ask.hint || ask.notice || OWN_WAY.has(ask.ask)
       ? []
       : rowsOf(ask).flatMap((item, j) => {
           const answer = answers[`${i}-${j}`]?.trim();
@@ -87,7 +87,7 @@ export function titlesOf(asks: Ask[], answers: Record<string, string>): Record<s
 
 // Each item of a question has its own box. A failed rule is a hint, with nothing to answer: it shows what the report
 // still lacks. "open" is what the written report still asks, or null before it's written
-export function Questions({ asks, answers, onAnswer, open, disabled, writing, onWrite, onStop }: {
+export function Questions({ asks, answers, onAnswer, open, disabled, writing, checking, waiting, onWrite, onStop, onCheck }: {
   asks: Ask[];
   answers: Record<string, string>;
   onAnswer: (key: string, value: string) => void;
@@ -96,14 +96,18 @@ export function Questions({ asks, answers, onAnswer, open, disabled, writing, on
   writing: boolean;
   onWrite: () => void;
   onStop: () => void; // while writing, the button stops it
+  onCheck: () => void; // Check notes again, after the notes were changed
+  checking: boolean; // checking again from here: its button stops it
+  waiting: boolean; // the notes are being checked: it shows over the questions, which are about to change
 }) {
   const [shown, setShown] = useState(false); // a title's problem shows under its box once Write report was clicked
   const answered = (ask: Ask, i: number, j: number) => Boolean(answers[`${i}-${j}`]?.trim()) && !problemOf(ask, answers[`${i}-${j}`]);
   const solved = (ask: Ask, item: string) => open !== null && !open.some((other) => other.ask === ask.ask && (!item || other.items.includes(item)));
-  const questions = asks.filter((ask) => !ask.hint);
+  const questions = asks.filter((ask) => !ask.hint && !ask.notice);
+  const notices = asks.filter((ask) => ask.notice);
   const count = questions.reduce((sum, ask) => sum + rowsOf(ask).length, 0);
   // nothing to ask is a step of its own too: Write report shows the report, so each button does one thing
-  const done = count === 0 || (open !== null && open.every((ask) => ask.hint));
+  const done = count === 0 || (open !== null && open.every((ask) => ask.hint || ask.notice));
 
   // A title that can't be one stops the writing, with the cursor in its box
   function write() {
@@ -132,9 +136,22 @@ export function Questions({ asks, answers, onAnswer, open, disabled, writing, on
       </div>
       {/* the part of the notes first, then the question about it; not a label, so a click on the words opens nothing.
           Many questions scroll inside the card, so Write report stays in reach */}
+      <div className="question-body">
+      {waiting && (
+        <div className="question-wait" role="status">
+          <Spinner />
+          <b>Checking your notes…</b>
+        </div>
+      )}
       <div className="question-list" tabIndex={-1}>
+        {/* a warning, such as a long day in the settings, is said first, with nothing to answer */}
+        {notices.map((ask) => (
+          <div key={ask.ask} className="question">
+            <span className="notice row" style={{ gap: 8 }}><Icon name="alert" size={14} /> {ask.ask}</span>
+          </div>
+        ))}
         {asks.map((ask, i) =>
-          ask.hint ? null : rowsOf(ask).map((item, j) => {
+          ask.hint || ask.notice ? null : rowsOf(ask).map((item, j) => {
             const key = `${i}-${j}`;
             const problem = problemOf(ask, answers[key]);
             return (
@@ -161,17 +178,30 @@ export function Questions({ asks, answers, onAnswer, open, disabled, writing, on
         {/* the rules' hints aren't listed here: they're questions to nobody. The report shows them, as points still open
             and in its rule list, where Edit can fix them */}
       </div>
+      </div>
       <div className="card-foot">
         <span className="faint small">{count === 0 ? "Nothing to answer." : "Your answers are added to your notes."}</span>
-        {writing ? (
-          <button type="button" className="btn" onClick={onStop}>
-            <Icon name="stop" size={12} /> Stop
-          </button>
-        ) : (
-          <button type="button" className="btn main" onClick={write} disabled={disabled}>
-            Write report <Icon name="arrow" size={14} />
-          </button>
-        )}
+        <div className="row">
+          {/* with questions, the notes may be changed to answer them: checking again is here too, beside Write report */}
+          {checking ? (
+            <button key="stop-check" type="button" className="btn" onClick={onStop}>
+              <Icon name="stop" size={12} /> Stop
+            </button>
+          ) : count > 0 && !writing && (
+            <button key="check" type="button" className="btn" onClick={onCheck} disabled={disabled}>
+              <Icon name="refresh" size={14} /> Check again
+            </button>
+          )}
+          {writing ? (
+            <button type="button" className="btn" onClick={onStop}>
+              <Icon name="stop" size={12} /> Stop
+            </button>
+          ) : (
+            <button type="button" className="btn main" onClick={write} disabled={disabled}>
+              Write report <Icon name="arrow" size={14} />
+            </button>
+          )}
+        </div>
       </div>
     </section>
   );

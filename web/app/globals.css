@@ -257,6 +257,9 @@ details summary { cursor: pointer; }
 .theme button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 4px 0; }
 .question-list { max-height: min(440px, 55vh); overflow-y: auto; }
 .question-list:focus { outline: none; }
+/* checking the notes again: the wait in the middle of the questions, which are about to change */
+.question-body { position: relative; }
+.question-wait { position: absolute; inset: 0; z-index: 2; display: grid; place-content: center; justify-items: center; gap: 10px; color: var(--soft); background: color-mix(in srgb, var(--card) 82%, transparent); }
 /* a field with a button inside it, such as the password's show button */
 .with-button { position: relative; display: block; }
 .with-button input { padding-right: 40px; }

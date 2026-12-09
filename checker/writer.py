@@ -283,7 +283,6 @@ def extract(
     done_statuses: dict[str, str] | None = None,
     exact: dict[str, str] | None = None,
     issues: dict[str, str] | None = None,
-    pulls: dict[str, str] | None = None,
 ) -> Draft:
     """
     Sorts the notes into fields with the AI, then checks every field against the notes. model: llm_checks.app_model() by default.
@@ -291,8 +290,7 @@ def extract(
     the AI, which could put one on another task or mix it into a sentence.
     done_statuses: the answers to "What is the status (Done or In progress)?", by its item, the same way: as a line of the
     notes, the AI could make the answer a note of its own.
-    exact, issues and pulls: the answers to "What exactly was done", "Which issue is this (PR) for?" and "Which PR is this
-    issue for?", by their item, the same way.
+    exact and issues: the answers to "What exactly was done" and "Which issue is this (PR) for?", by their item, the same way.
     """
     model = model or llm_checks.app_model()
     if not notes.strip():
@@ -334,7 +332,7 @@ def extract(
         **{name: _text(data.get(name)) for name in ("reviewer", "report_date")},
         notes=notes,
     )
-    return check_facts(draft, notes, day or date.today(), first_section, titles, done_statuses, exact, issues, pulls)
+    return check_facts(draft, notes, day or date.today(), first_section, titles, done_statuses, exact, issues)
 
 
 def _numbers(text: str) -> set[str]:
@@ -530,7 +528,6 @@ def check_facts(
     done_statuses: dict[str, str] | None = None,
     exact: dict[str, str] | None = None,
     issues: dict[str, str] | None = None,
-    pulls: dict[str, str] | None = None,
 ) -> Draft:
     """
     Removes what the notes don't support, and adds a question for what is missing or doubtful.
@@ -633,7 +630,7 @@ def check_facts(
     worded = notes  # the notes with the titles given, for the checks of words and numbers, but not of statuses
     titles = {key: value.strip() for key, value in (titles or {}).items() if not title_problem(value)}
 
-    # The answers that give a task clearer words, its issue or its PR: code puts each on its task, as with the titles. Each
+    # The answers that give a task clearer words or its issue: code puts each on its task, as with the titles. Each
     # is kept with the notes too, so the checks of words and numbers know it
     def task_of(key: str) -> Task | None:  # the task the question showed, though the AI may word it differently this time
         key = key.strip()
@@ -668,11 +665,6 @@ def check_facts(
             item.issue = number
             if about_pr:
                 item.task = own_title(number, notes)  # or none, so its title is asked for
-    for key, answer in (pulls or {}).items():
-        number = next(iter(re.findall(r"\d+", answer)), "")
-        if number and (item := task_of(key)) and not any(number in _numbers(ref) for ref in item.refs):
-            item.refs.append(f"PR #{number}")
-            worded += f"\nPR of {key}: PR #{number}"
 
     def title_for(key: str) -> str:  # its own answer, or the one for the same number ("PR #102" for "issue-102"), used once
         name = key if key in titles else next((name for name in titles if re.search(r"\d", key) and re.findall(r"\d+", name) == re.findall(r"\d+", key)), "")
@@ -693,10 +685,9 @@ def check_facts(
     ask += _list_question("What is the title of:", [f"issue-{item.issue}" if item.issue else item.refs[0] for item in tasks if not item.task])
     vague = [item.task for item in tasks if item.task and not item.issue and (VAGUE.search(item.task) or len(item.task.split()) <= 2 and not item.refs)]
     ask += _list_question("What exactly was done, or will be done?", vague)
-    # Each PR belongs under its issue, and each issue that was worked on has its PR. Work with no issue is asked about
-    # too, with Skip, as a meeting or a presentation may have none
+    # Each PR belongs under its issue. Work with no issue is asked about too, with Skip, as a meeting or a presentation may
+    # have none. An issue may be done without a PR, so its PR isn't asked for
     ask += _list_question("Which issue is this PR for?", [item.refs[0] for item in tasks if not item.issue and item.refs and not REVIEWED.match(item.task)])
-    ask += _list_question("Which PR is this issue for?", [f"issue-{item.issue}" for item in draft.done if item.issue and not any("/issues/" not in ref for ref in item.refs)])
     ask += _list_question("Which issue is this for?", [item.task for item in tasks if item.task and not item.issue and not item.refs and item.task not in vague and not MEETING.search(item.task)])
 
     names = {name.lower(): name for name in statuses.WORDS}
@@ -722,7 +713,7 @@ def check_facts(
                     draft.done.append(task)
                     break
         if task:
-            task.status, task.ref_statuses = status, {}
+            task.status = status  # its PRs keep their own statuses
             answered.add(id(task))
         else:
             unmatched.append(f"{key} ({status})")
@@ -738,11 +729,13 @@ def check_facts(
     known = statuses.by_number(notes)
     unclear, unclear_prs, conflicts = [], [], []
     for item in draft.done:
-        if id(item) in answered:
-            continue
         pulls = [ref for ref in _links(item.refs, "") if "/issues/" not in ref]
-        given = {ref: names.get((item.ref_statuses.get(ref) or ("" if len(pulls) > 1 else item.status)).lower(), "") for ref in pulls}
-        item.status = names.get(item.status.lower(), "")
+        mine = id(item) in answered  # the task's status is the person's answer; each PR still shows its own, or is asked for
+        if mine and not pulls:
+            continue
+        given = {ref: names.get((item.ref_statuses.get(ref) or ("" if len(pulls) > 1 or mine else item.status)).lower(), "") for ref in pulls}
+        if not mine:
+            item.status = names.get(item.status.lower(), "")
         for ref in pulls or [""]:
             status = given.get(ref, item.status) if ref else item.status
             numbers = re.findall(r"\d+", ref) if "://" not in ref else re.findall(r"/(?:pull|issues)/(\d+)", ref)
@@ -765,7 +758,7 @@ def check_facts(
             if not status and found != "conflict" and not (not ref and not item.issue and MEETING.search(item.task)):
                 (unclear_prs if ref else unclear).append(" ".join(filter(None, (item.task or (f"issue-{item.issue}" if item.issue else ""), f"({ref})" if len(pulls) > 1 else ""))) or ref)
         item.ref_statuses = given
-        if pulls:
+        if pulls and not mine:
             item.status = ""
     ask += _list_question("Your notes say both that this is finished and that it isn't. Which is right?", list(dict.fromkeys(conflicts)))
     ask += _list_question("What is the status (Done or In progress)?", unclear)
@@ -884,7 +877,9 @@ def _hours(hours: float) -> str:
     return f"{hours:g} hour" + ("" if hours == 1 else "s")
 
 
-LONG_DAY = 12  # hours in a day above this are asked about, as 23 is more likely a typo than a day's work
+LONG_DAY = 12  # hours in a day above this are pointed out, as 23 is more likely a typo than a day's work
+# that point is a warning, with nothing to answer: the hours are changed in the settings
+LONG_DAY_WARNING = re.compile(r"Settings say .+, which is a long day\.")
 
 
 def settings_questions(draft: Draft, settings: Settings) -> list[str]:
@@ -897,7 +892,7 @@ def settings_questions(draft: Draft, settings: Settings) -> list[str]:
         if hours[name] and setting is not None and sum(hours[name]) != setting:
             ask.append(f"Your notes say {_hours(sum(hours[name]))} for {name}, but Settings say {_hours(setting)}. Which one is right?")
         elif setting is not None and setting > LONG_DAY:
-            ask.append(f"Settings say {_hours(setting)} for {name}, which is a long day. Is that right? If not, change it in Report settings.")
+            ask.append(f"Settings say {_hours(setting)} for {name}, which is a long day. If it's wrong, change it in Report settings.")
     reviewer = draft.reviewer.strip(" @")
     if reviewer and reviewer.lower() in draft.notes.lower() and reviewer.lower() not in settings.reviewer.lower():
         ask.append(f"Your notes name {reviewer} as the reviewer, but Settings say {settings.reviewer.strip(' @')}. Which one is right?")
