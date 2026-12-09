@@ -2,11 +2,11 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { api, type Checked, type Layout, type MySettings, type RuleResult, type SavedTemplate, type Written } from "@/lib/api";
+import { api, STOPPED, type Checked, type Layout, type MySettings, type RuleResult, type SavedTemplate, type Written } from "@/lib/api";
 import { copyReport } from "@/lib/copy";
 import { draftKey, loadDraft, removeDraft, saveDraft, today } from "@/lib/drafts";
 import { useSession } from "@/lib/session";
-import { Questions, answersAsNotes, titlesOf } from "@/components/Questions";
+import { Questions, answersAsNotes, doneStatusesOf, titlesOf } from "@/components/Questions";
 import { RuleList } from "@/components/RuleList";
 import { Waiting, WaitingLine } from "@/components/Waiting";
 import { Icon } from "@/components/Icon";
@@ -84,8 +84,11 @@ export default function WritePage() {
   const [problems, setProblems] = useState<Partial<Record<Field, string>>>({});
   const [layout, setLayout] = useState<Layout | null>(null); // the team's format: which settings its reports use
   const [saving, setSaving] = useState(false);
+  const [savedText, setSavedText] = useState(""); // the text last saved to My reports: Save again only after an edit
   const [confirmingClear, setConfirmingClear] = useState(false);
   const clearButton = useRef<HTMLButtonElement>(null);
+  const stopper = useRef<AbortController | null>(null); // stops the AI call being waited for
+  const askedWith = useRef(""); // the settings Check notes wrote the report with
   const notesBox = useRef<HTMLTextAreaElement>(null);
   // the team on screen now: a reply for a team that's no longer chosen is dropped, so it never shows under another team
   const teamNow = useRef<number | undefined>(undefined);
@@ -161,7 +164,7 @@ export default function WritePage() {
   const usesGreeting = layout?.greeting ?? true;
 
   function settingsOk(): boolean {
-    const hoursProblem = (value: string) => (value === "" || Number(value) < 0 || Number(value) > 24 ? "Write the hours." : "");
+    const hoursProblem = (value: string) => (value === "" || Number(value) < 0 || Number(value) > 24 ? "Enter hours from 0 to 24." : "");
     const found: Partial<Record<Field, string>> = {
       reviewer: mine.reviewer.trim() ? "" : "Write who checks your report.",
       day: day ? "" : "Pick the date of the report.",
@@ -182,18 +185,38 @@ export default function WritePage() {
   const field = (name: Field) => ({ id: `field-${name}`, "aria-invalid": Boolean(problems[name]), "aria-describedby": problems[name] ? `problem-${name}` : undefined });
   const problem = (name: Field) => problems[name] && <span id={`problem-${name}`} className="field-problem">{problems[name]}</span>;
 
+  // Stop while the AI works: the page goes back to how it was, with the notes, answers and settings kept. The API may
+  // still finish the call, but nothing waits for it
+  function stop() {
+    stopper.current?.abort();
+  }
+
+  function startCall(): AbortSignal {
+    stopper.current?.abort();
+    stopper.current = new AbortController();
+    return stopper.current.signal;
+  }
+
+  const stopped = (e: unknown) => (e as { status?: number }).status === STOPPED;
+
+  // The team, notes and settings the report was written with, so Write report can show it as it is when nothing changed
+  // since. Notes edited after Check notes are written again, with the AI
+  const settingsNow = () => JSON.stringify({ team: team!.id, notes, day, firstSection, hours, mine });
+
   // What failed, so Try again does it again. The notes, questions and answers stay
   function fail(step: "checking" | "writing", error: Error) {
     setError(error.message);
     setFailed(step);
   }
 
-  // titles: the answers to "What is the title of", which the API gives to their tasks itself
-  async function writeReport(answered: string[], titles: Record<string, string>, check_ai: boolean) {
+  // titles and done_statuses: the answers to "What is the title of" and "What is the status", which the API gives to
+  // their tasks itself
+  async function writeReport(answered: string[], titles: Record<string, string>, check_ai: boolean, signal: AbortSignal, done_statuses: Record<string, string> = {}) {
     const number = (value: string) => (value === "" ? null : Number(value));
     return api<Written>("/reports/write", {
-      body: { team_id: team!.id, notes, answers: answered, titles, day, first_section: firstSection, done_hours: number(hours[0]), plan_hours: number(hours[1]), ...mine, check_ai },
+      body: { team_id: team!.id, notes, answers: answered, titles, done_statuses, day, first_section: firstSection, done_hours: number(hours[0]), plan_hours: number(hours[1]), ...mine, check_ai },
       timeout: AI_TIMEOUT,
+      signal,
     });
   }
 
@@ -204,25 +227,33 @@ export default function WritePage() {
     setBusy("checking");
     setError("");
     setFailed("");
+    const before = { written, checked, asked };
     setWritten(null);
     setChecked(null);
     const forTeam = team!.id;
+    const signal = startCall();
     try {
-      const result = await writeReport([], {}, true);
+      const result = await writeReport([], {}, true, signal);
       if (teamNow.current !== forTeam) return;
       if (JSON.stringify(result.asks) !== JSON.stringify(asked?.asks)) setAnswers({}); // the same questions keep their answers
-      // only the rules' hints, with nothing to answer: the report is ready, and its rule list says what they are
-      const toAnswer = result.asks.some((ask) => !ask.hint);
-      setAsked(toAnswer ? result : null);
-      if (!toAnswer) show(result);
-      else
-        setTimeout(() => {
-          const card = document.getElementById("questions");
-          card?.scrollIntoView({ behavior: "smooth", block: "start" });
-          card?.querySelector<HTMLElement>("input, [role=combobox]")?.focus({ preventScroll: true });
-        });
+      // always the questions next, even with none to answer: Check notes checks, and Write report writes. The report is
+      // in this result already, so Write report shows it without asking the AI again
+      setAsked(result);
+      askedWith.current = settingsNow();
+      setTimeout(() => {
+        const card = document.getElementById("questions");
+        card?.scrollIntoView({ behavior: "smooth", block: "start" });
+        card?.querySelector<HTMLElement>("input, [role=combobox], .card-foot .btn.main")?.focus({ preventScroll: true });
+      });
     } catch (e) {
-      if (teamNow.current === forTeam) fail("checking", e as Error);
+      // stopped after another team was chosen: that team's page is its own, so nothing is put back into it
+      if (stopped(e)) {
+        if (teamNow.current === forTeam) {
+          setWritten(before.written);
+          setChecked(before.checked);
+          setAsked(before.asked);
+        }
+      } else if (teamNow.current === forTeam) fail("checking", e as Error);
     } finally {
       setBusy("");
     }
@@ -230,17 +261,34 @@ export default function WritePage() {
 
   async function writeWithAnswers() {
     if (!settingsOk()) return;
+    const answered = answersAsNotes(asked!.asks, answers);
+    const titles = titlesOf(asked!.asks, answers);
+    const statuses = doneStatusesOf(asked!.asks, answers);
+    // no answers, and the same settings: the report Check notes wrote is the one, at once and without the AI
+    if (!answered.length && !Object.keys(titles).length && !Object.keys(statuses).length && askedWith.current === settingsNow()) {
+      setError("");
+      setFailed("");
+      show(asked!);
+      return;
+    }
     setBusy("writing");
     setError("");
     setFailed("");
+    const before = { written, checked };
     setWritten(null);
     setChecked(null);
     const forTeam = team!.id;
+    const signal = startCall();
     try {
-      const result = await writeReport(answersAsNotes(asked!.asks, answers), titlesOf(asked!.asks, answers), false);
+      const result = await writeReport(answered, titles, false, signal, statuses);
       if (teamNow.current === forTeam) show(withEarlierRules(result, asked!));
     } catch (e) {
-      if (teamNow.current === forTeam) fail("writing", e as Error);
+      if (stopped(e)) {
+        if (teamNow.current === forTeam) {
+          setWritten(before.written);
+          setChecked(before.checked);
+        }
+      } else if (teamNow.current === forTeam) fail("writing", e as Error);
     } finally {
       setBusy("");
     }
@@ -250,32 +298,37 @@ export default function WritePage() {
     setChecking(true);
     const forTeam = team!.id;
     try {
-      const result = await api<Checked>("/reports/check", { body: { team_id: forTeam, text, questions: written!.questions }, timeout: AI_TIMEOUT });
+      const result = await api<Checked>("/reports/check", { body: { team_id: forTeam, text, questions: written!.questions }, timeout: AI_TIMEOUT, signal: startCall() });
       if (teamNow.current !== forTeam) return;
       // a rule the edits broke opens the rule list, which says why
       const problem = (rule: RuleResult) => rule.status === "FAIL" || rule.status === "WARN";
       if (result.rules.some((rule) => problem(rule) && !checked?.rules.some((old) => old.id === rule.id && problem(old)))) setShowRules(true);
       setChecked(result);
     } catch (e) {
-      if (teamNow.current === forTeam) setToast({ text: (e as Error).message, bad: true });
+      if (!stopped(e) && teamNow.current === forTeam) setToast({ text: (e as Error).message, bad: true });
     } finally {
       setChecking(false);
     }
   }
 
-  async function copyAndSave() {
-    if (saving) return; // a second click while saving would report the new report as "updated"
-    setSaving(true);
-    // copy first, while the click still allows it, then save
+  // Copy and Save are apart: copying only copies, and saving only keeps it in My reports
+  async function copy() {
     const fresh = rendered?.text === text ? rendered : null;
     const copied = await copyReport({ text, html: fresh?.html, slack: fresh?.slack });
+    setToast(copied ? { text: "Copied. Paste it into Slack." } : { text: "This browser didn't allow copying, so copy it from Edit.", bad: true });
+  }
+
+  async function save() {
+    if (saving || text === savedText) return; // a second click while saving would report the new report as "updated"
+    setSaving(true);
     try {
-      const { replaced } = await api<{ replaced: boolean }>("/reports", { body: { team_id: team!.id, day: written!.day, notes: written!.notes, text } }); // with the answers, for the day it was written for
+      // with the answers, for the day it was written for. One report per day: saving again updates it
+      const { replaced } = await api<{ replaced: boolean }>("/reports", { body: { team_id: team!.id, day: written!.day, notes: written!.notes, text } });
+      setSavedText(text);
       removeDraft(draftOf); // it's in My reports now. The page keeps it until another page or a reload
-      const kept = replaced ? "This day's report in My reports is updated." : "It's saved in My reports.";
-      setToast(copied ? { text: `Copied. Paste it into Slack. ${kept}` } : { text: `${kept} This browser didn't allow copying, so copy it from Edit.`, bad: true });
+      setToast({ text: replaced ? "Saved. This day's report in My reports is updated." : "Saved in My reports." });
     } catch (e) {
-      setToast({ text: `${copied ? "Copied" : "Not copied"}, but not saved: ${(e as Error).message}`, bad: true });
+      setToast({ text: `Not saved: ${(e as Error).message}`, bad: true });
     } finally {
       setSaving(false);
     }
@@ -308,6 +361,8 @@ export default function WritePage() {
   const longDay = day ? new Date(`${day}T00:00`).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" }) : "";
   const run = checked?.rules.filter((rule) => rule.status !== "SKIP") ?? [];
   const passed = run.filter((rule) => rule.status === "PASS").length;
+  // the points that aren't questions (the API gives each point its ask, in the same order); without the questions, all
+  const openPoints = checked?.points.filter((_, i) => !asked || checked.asks[i]?.hint) ?? [];
 
   return (
     <>
@@ -361,14 +416,23 @@ export default function WritePage() {
                   </button>
                   <span className="faint small">{notes.length.toLocaleString("en-US")} / 8,000</span>
                 </div>
-                <button className="btn main" disabled={writing || !notes.trim()} aria-describedby="check-notes-does">
-                  {busy === "checking" ? "Checking…" : <>Check notes <Icon name="arrow" size={14} /></>}
-                </button>
+                {/* while checking, the same place stops it. Only "Stop": the report card below shows that it's checking.
+                    Two buttons with their own keys, never one that changes: the click on Stop ends the check, the page
+                    draws Check notes again before the click is done, and the browser would take it as a submit */}
+                {busy === "checking" ? (
+                  <button key="stop" type="button" className="btn" onClick={(event) => { event.preventDefault(); stop(); }}>
+                    <Icon name="stop" size={12} /> Stop
+                  </button>
+                ) : (
+                  <button key="check" className="btn main" disabled={writing || !notes.trim()} aria-describedby="check-notes-does">
+                    Check notes <Icon name="arrow" size={14} />
+                  </button>
+                )}
               </div>
             </section>
-            {/* the button does more than its name says: it also writes the report when nothing is missing */}
+            {/* what comes after Check notes: the questions, even none, then Write report */}
             <p id="check-notes-does" className="hint" style={{ marginTop: -10 }}>
-              <Icon name="file" size={13} /> Check notes reads your notes and asks about anything missing. With nothing to ask, it writes the report right away.
+              <Icon name="file" size={13} /> Check notes reads your notes and asks about anything missing. Then Write report shows the report.
             </p>
             <p className="hint" style={{ marginTop: -14 }}>
               <Icon name="lock" size={13} /> Don&apos;t write keys or passwords: your notes are sent to an AI service.
@@ -377,7 +441,7 @@ export default function WritePage() {
             {/* the notes stay editable: Check notes again asks again */}
             {asked && (
               <Questions asks={asked.asks} answers={answers} onAnswer={(key, value) => setAnswers({ ...answers, [key]: value })} open={checked?.asks ?? null}
-                disabled={writing} writing={busy === "writing"} onWrite={writeWithAnswers} />
+                disabled={writing} writing={busy === "writing"} onWrite={writeWithAnswers} onStop={stop} />
             )}
 
             <section className="card flush" aria-live="polite">
@@ -386,7 +450,7 @@ export default function WritePage() {
                   <span className="badge-num">3</span>
                   <div>
                     <h2>Daily report</h2>
-                    <p className="soft small">How it will look in Slack. Every report you copy is saved in <Link href="/reports">My reports</Link>.</p>
+                    <p className="soft small">How it will look in Slack. Save it to keep it in <Link href="/reports">My reports</Link>.</p>
                   </div>
                 </div>
                 {written && (
@@ -416,9 +480,9 @@ export default function WritePage() {
               {!writing && !written && !error && (
                 <div className="empty">
                   <span className="icon-ring"><Icon name="file" size={20} /></span>
-                  <b>{asked ? "Answer the questions first" : "Your report shows up here"}</b>
+                  <b>{!asked ? "Your report shows up here" : asked.asks.some((ask) => !ask.hint) ? "Answer the questions first" : "Your report is ready"}</b>
                   <span className="small">
-                    {asked ? <>Then click <b>Write report</b>.</> : <>Write your notes and click <b>Check notes</b>. ZeeNote asks about anything missing first, or writes the report right away.</>}
+                    {asked ? <>{asked.asks.some((ask) => !ask.hint) ? "Then click" : "Click"} <b>Write report</b> to see it.</> : <>Write your notes and click <b>Check notes</b>. ZeeNote asks about anything missing, then <b>Write report</b> shows the report.</>}
                   </span>
                   {!asked && !notes.trim() && (
                     <button type="button" className="btn sm accent" style={{ marginTop: 10 }} onClick={() => setNotes(SAMPLE)}>
@@ -429,13 +493,14 @@ export default function WritePage() {
               )}
               {written && checked && (
                 <>
-                  {/* with the questions open, they show what is still open; edits checked again show it here */}
-                  {!asked && checked.points.length > 0 && (
+                  {/* the points with nothing to answer, such as a failed rule: the questions card lists only questions,
+                      so they show here */}
+                  {openPoints.length > 0 && (
                     <div className="card-body" style={{ paddingBottom: 0 }}>
                       <div className="notice">
-                        <b>{checked.points.length} point{checked.points.length === 1 ? " is" : "s are"} still open.</b> Fix them in Edit, or copy it as it is.
+                        <b>{openPoints.length} point{openPoints.length === 1 ? " is" : "s are"} still open.</b> Fix {openPoints.length === 1 ? "it" : "them"} in Edit, or copy and save it as it is.
                         <ul className="points">
-                          {checked.points.map((point) => <li key={point}>{point}</li>)}
+                          {openPoints.map((point) => <li key={point}>{point}</li>)}
                         </ul>
                       </div>
                     </div>
@@ -473,12 +538,15 @@ export default function WritePage() {
                     </button>
                     <div className="row">
                       {edited && (
-                        <button type="button" className="btn" onClick={checkAgain} disabled={checking}>
-                          <Icon name="refresh" size={14} /> {checking ? "Checking…" : "Check again"}
+                        <button type="button" className="btn" onClick={checking ? stop : checkAgain}>
+                          {checking ? <><Icon name="stop" size={12} /> Stop</> : <><Icon name="refresh" size={14} /> Check again</>}
                         </button>
                       )}
-                      <button type="button" className="btn main" onClick={copyAndSave} disabled={saving}>
-                        <Icon name="copy" size={14} /> {saving ? "Saving…" : "Copy for Slack"}
+                      <button type="button" className="btn" onClick={save} disabled={saving || text === savedText}>
+                        {text === savedText ? <><Icon name="check" size={14} /> Saved</> : saving ? "Saving…" : <><Icon name="reports" size={14} /> Save</>}
+                      </button>
+                      <button type="button" className="btn main" onClick={copy}>
+                        <Icon name="copy" size={14} /> Copy for Slack
                       </button>
                     </div>
                   </div>

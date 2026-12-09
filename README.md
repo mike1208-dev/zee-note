@@ -11,7 +11,7 @@ AI**: a small model that sorts notes into the parts of a report, so notes can st
 ## Features
 
 - **Write a report in three steps:** write notes in any order → answer a few short questions about what's missing → get the
-  finished report, shown as the Slack message it becomes, and copy it for Slack.
+  finished report, shown as the Slack message it becomes, then copy it for Slack and save it to My reports, each with its own button.
 - **The team's own template and rules:** managers rename the report's sections, turn icons, hours, links and the greeting
   on or off with a live preview, and turn rules on or off or add their own AI rules.
 - **Many companies:** each company sees only its own people, teams and reports. Owners add teams and people; a ZeeNote admin

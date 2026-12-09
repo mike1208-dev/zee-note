@@ -47,15 +47,13 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 input:focus, select:focus, textarea:focus { outline: none; border-color: var(--main); box-shadow: 0 0 0 3px var(--main-soft); }
 input:disabled, select:disabled, textarea:disabled { opacity: .6; }
 textarea { resize: vertical; line-height: 1.6; }
-label { display: grid; gap: 6px; font-size: 13px; font-weight: 500; }
+/* align-content: start: a field next to one with a message keeps its own height, its box not stretched */
+label { display: grid; align-content: start; gap: 6px; font-size: 13px; font-weight: 500; }
 label.check { display: flex; align-items: center; gap: 8px; font-weight: 400; }
 label.check input { width: auto; min-height: 0; accent-color: var(--main); }
 [aria-invalid="true"] { border-color: var(--bad); }
 [aria-invalid="true"]:focus { box-shadow: 0 0 0 3px var(--bad-soft); border-color: var(--bad); }
 .field-problem { color: var(--bad); font-size: 12.5px; font-weight: 400; }
-.question.hints .hint-list { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 6px; font-size: 13px; color: var(--soft); }
-.question.hints .hint-list li { display: flex; gap: 8px; align-items: flex-start; }
-.question.hints .hint-list svg { flex: none; margin-top: 2px; color: var(--warn); }
 /* numbers are typed: no browser arrows, which don't follow the light and dark colours */
 input[type="number"] { appearance: textfield; -moz-appearance: textfield; }
 input[type="number"]::-webkit-inner-spin-button, input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
@@ -257,7 +255,7 @@ details summary { cursor: pointer; }
 .btn.accent:hover { background: var(--main-soft); border-color: var(--main); }
 .theme { display: grid; grid-template-columns: repeat(3, 1fr); margin: 8px 0 6px; }
 .theme button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 4px 0; }
-.question-list { max-height: min(440px, 55vh); overflow-y: auto; overscroll-behavior: contain; }
+.question-list { max-height: min(440px, 55vh); overflow-y: auto; }
 .question-list:focus { outline: none; }
 /* a field with a button inside it, such as the password's show button */
 .with-button { position: relative; display: block; }

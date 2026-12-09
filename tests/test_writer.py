@@ -760,6 +760,87 @@ def test_a_title_with_a_key_or_password_is_refused(titles):
         extract("yesterday worked on issue 96. no blockers", client=FakeClient(ANSWER), day=date(2026, 11, 25), titles=titles)
 
 
+NOTES_96 = "issue 95 fix booking list shows the wrong date, pr 102 merged\nissue 96 feat send an email when the password is reset, pr 101 in review\nno blockers"
+
+
+def test_an_issue_keeps_its_title_in_the_persons_own_words():
+    # the AI rewrote it and broke it: "resets" for the notes' "reset"
+    answer = {**ANSWER, "done": [
+        {"task": "Booking list shows the wrong date", "issue": "95", "label": "FIX", "status": "", "refs": [{"ref": "PR #102", "status": "Merged"}]},
+        {"task": "Email sent when the password is resets", "issue": "96", "label": "FEAT", "status": "", "refs": [{"ref": "PR #101", "status": "In review"}]},
+    ], "plans": []}
+    draft = extract(NOTES_96, client=FakeClient(answer), day=date(2026, 11, 25))
+    assert [item.task for item in draft.done] == ["Booking list shows the wrong date", "Send an email when the password is reset"]
+
+
+def test_an_issue_title_in_the_notes_own_words_stays_as_the_ai_wrote_it():
+    answer = {**ANSWER, "done": [{"task": "Booking list shows the wrong date", "issue": "95", "label": "FIX", "status": "", "refs": [{"ref": "PR #102", "status": "Merged"}]}], "plans": []}
+    draft = extract(NOTES_96, client=FakeClient(answer), day=date(2026, 11, 25))
+    assert draft.done[0].task == "Booking list shows the wrong date"
+
+
+@pytest.mark.parametrize(
+    "issue, title",
+    [("95", "Booking list shows the wrong date"), ("96", "Send an email when the password is reset"), ("98", "Improve the search page"), ("97", ""), ("99", "")],
+)
+def test_own_title_finds_what_the_notes_say_about_an_issue(issue, title):
+    from checker.writer import own_title
+
+    notes = "yesterday issue 95, 96, 97 - done\n" + NOTES_96 + "\nissue-98: improve the search page - in progress"
+    assert own_title(issue, notes) == title
+
+
+def test_a_status_answer_stays_with_its_task():
+    # the AI put the task among the notes this time; the answer brings it back, and is never a note of its own
+    answer = {**ANSWER, "done": [{"task": "Fix the login page", "issue": "95", "status": "Done", "refs": []}], "plans": [], "others": ["Practiced the project presentation", "In progress"]}
+    notes = "issue 95 fix the login page done\npracticed the project presentation\nno blockers"
+    draft = extract(notes, client=FakeClient(answer), day=date(2026, 11, 25), done_statuses={"Practiced the project presentation": "In progress"})
+    assert [(item.task, item.status) for item in draft.done] == [("Fix the login page", "Done"), ("Practiced the project presentation", "In progress")]
+    assert draft.others == [] and "Status of Practiced the project presentation: In progress" in draft.notes
+    assert not any(question.startswith("What is the status") for question in draft.questions)
+
+
+@pytest.mark.parametrize(
+    "notes, title",
+    [
+        ("issue 96 send an email when the password is reset. no blockers", "Send an email when the password is reset"),
+        ("issue 96 test the payment flow", "Test the payment flow"),
+        ("issue 96 [test] the payment flow works on mobile", "The payment flow works on mobile"),
+        ("issue 96 fix the password reset emails", "Fix the password reset emails"),
+        ("issue 96 fix: the password reset emails", "The password reset emails"),
+    ],
+)
+def test_own_title_stops_at_the_sentence_and_keeps_test_as_a_word(notes, title):
+    from checker.writer import own_title
+
+    assert own_title("96", notes) == title
+
+
+def test_to_isnt_another_form_of_today():
+    from checker.writer import _changed_forms
+
+    assert _changed_forms("Move to the new page", "today: move the new page") == set()
+
+
+def test_a_status_answer_finds_its_task_by_the_issue_when_the_ai_rewords_it():
+    answer = {**ANSWER, "done": [{"task": "Added validation to booking", "issue": "96", "status": "", "refs": []}], "plans": []}
+    draft = extract("yesterday issue 96 add booking validation. no blockers", client=FakeClient(answer), day=date(2026, 11, 25), done_statuses={"Add booking validation": "Done"})
+    assert draft.done[0].status == "Done" and not any(question.startswith("Which task is this status for") for question in draft.questions)
+
+
+def test_a_status_answer_that_matches_no_task_is_asked_about():
+    answer = {**ANSWER, "done": [{"task": "Fix the login page", "issue": "95", "status": "Done", "refs": []}], "plans": []}
+    draft = extract("issue 95 fix the login page done. no blockers", client=FakeClient(answer), day=date(2026, 11, 25), done_statuses={"Write the release notes": "In progress"})
+    assert "Which task is this status for? It matches none in the report: Write the release notes (In progress)" in draft.questions
+    assert "Status of Write the release notes: In progress" in draft.notes
+
+
+def test_a_status_answer_reaches_a_task_the_ai_kept():
+    answer = {**ANSWER, "done": [{"task": "Practiced the project presentation", "issue": "", "status": "", "refs": []}], "plans": []}
+    draft = extract("practiced the project presentation. no blockers", client=FakeClient(answer), day=date(2026, 11, 25), done_statuses={"Practiced the project presentation": "Done"})
+    assert draft.done[0].status == "Done" and not any(question.startswith("What is the status") for question in draft.questions)
+
+
 def test_a_title_answer_wins_over_one_the_ai_made_up_this_time():
     # asked "What is the title of: issue-96", but on Write report the AI gives issue 96 a title of its own
     answer = {**ANSWER, "done": [{"task": "Issue 96 work", "issue": "96", "status": "", "refs": []}], "plans": []}

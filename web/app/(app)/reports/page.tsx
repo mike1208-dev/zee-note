@@ -26,7 +26,7 @@ export default function ReportsPage() {
 
   return (
     <>
-      <PageHead title="My reports" sub={<>{teams.length > 1 && team ? `${team.name} · ` : ""}Every report you copied for Slack, newest first.</>}>
+      <PageHead title="My reports" sub={<>{teams.length > 1 && team ? `${team.name} · ` : ""}Every report you saved, newest first.</>}>
         <Link href="/write" className="btn main">
           <Icon name="write" size={14} /> Write report
         </Link>
@@ -38,7 +38,7 @@ export default function ReportsPage() {
           <div className="card empty">
             <span className="icon-ring"><Icon name="reports" size={20} /></span>
             <b>No reports yet</b>
-            <span className="small">Reports you copy for Slack are kept here.</span>
+            <span className="small">Reports you save are kept here.</span>
             <Link href="/write" className="btn main" style={{ marginTop: 10 }}>Write your first report</Link>
           </div>
         )}

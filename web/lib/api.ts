@@ -66,10 +66,14 @@ export const API_URL = (process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:800
 
 const TOO_LONG = "It took too long, maybe because the AI is slow right now. Your notes are kept, so try again.";
 
-// timeout: in milliseconds, for the calls that wait for the AI
-export async function api<T>(path: string, options: { method?: string; body?: unknown; timeout?: number } = {}): Promise<T> {
+// Stopped by the person, as with Stop while the AI works: not an error to show
+export const STOPPED = 499;
+
+// timeout: in milliseconds, for the calls that wait for the AI. signal: to stop the call from the page
+export async function api<T>(path: string, options: { method?: string; body?: unknown; timeout?: number; signal?: AbortSignal } = {}): Promise<T> {
   const stop = new AbortController();
   const timer = options.timeout ? setTimeout(() => stop.abort(), options.timeout) : undefined;
+  options.signal?.addEventListener("abort", () => stop.abort(), { once: true });
   let response: Response;
   let data: unknown; // the API's JSON: the answer, or the error with its detail
   try {
@@ -81,6 +85,7 @@ export async function api<T>(path: string, options: { method?: string; body?: un
     });
     data = await response.json().catch(() => null);
   } catch {
+    if (options.signal?.aborted) throw new ApiError("Stopped.", STOPPED);
     throw new ApiError(stop.signal.aborted ? TOO_LONG : "Can't reach the ZeeNote API. Is it running?", stop.signal.aborted ? 408 : 0);
   } finally {
     clearTimeout(timer);

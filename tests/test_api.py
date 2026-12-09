@@ -91,7 +91,7 @@ def no_ai(monkeypatch):
     The AI's sorting of the notes, without calling Groq.
     """
 
-    def extract(notes, day: date, first_section: str, titles=None):
+    def extract(notes, day: date, first_section: str, titles=None, done_statuses=None):
         return Draft(done=[Task("Fixed the login page", status="Merged")], plans=[Task("Write the tests")], no_blockers=True, notes=notes)
 
     monkeypatch.setattr(main, "extract", extract)
@@ -140,7 +140,7 @@ def test_the_ai_work_holds_no_database_connection(client, monkeypatch):
     monkeypatch.setattr(pool, "putconn", give_back)
     in_use = lambda: out[0]  # noqa: E731
 
-    def extract(notes, day: date, first_section: str, titles=None):
+    def extract(notes, day: date, first_section: str, titles=None, done_statuses=None):
         taken.append(in_use())
         return Draft(done=[Task("Fixed the login page", status="Merged")], plans=[Task("Write the tests")], no_blockers=True, notes=notes)
 
@@ -639,12 +639,18 @@ def test_managers_and_the_owner_read_their_teams_reports_for_a_day(client):
     earlier = date.fromordinal(date.today().toordinal() - 3).isoformat()
     client.post("/api/reports", headers=mike, json={"team_id": cova, "day": DAY, "notes": "mike's own notes", "text": "- **Today** fixed the login page"})
     client.post("/api/reports", headers=lina, json={"team_id": cova, "day": earlier, "text": "- **Today** older"})
-    for reader in (illia, dan):  # the team's manager, and the company's owner
-        data = client.get(f"/api/teams/{cova}/reports", headers=reader, params={"day": DAY}).json()
-        assert [(row["name"], row["text"]) for row in data["reports"]] == [("Mike", "- **Today** fixed the login page")]
-        assert [person["name"] for person in data["missing"]] == ["Illia", "Lina"]  # who has none for that day
-        assert [(row["day"], row["reports"]) for row in data["days"]] == [(DAY, 1), (earlier, 1)]  # newest day first
-    assert client.get(f"/api/teams/{cova}/reports", headers=illia, params={"day": earlier}).json()["missing"][0]["name"] == "Illia"
+    client.post("/api/reports", headers=illia, json={"team_id": cova, "day": earlier, "text": "- **Today** the manager's own"})
+    # the team's manager: never their own report, nor themselves under "No report yet"; it's in My reports
+    data = client.get(f"/api/teams/{cova}/reports", headers=illia, params={"day": DAY}).json()
+    assert [(row["name"], row["text"]) for row in data["reports"]] == [("Mike", "- **Today** fixed the login page")]
+    assert [person["name"] for person in data["missing"]] == ["Lina"]
+    assert [(row["day"], row["reports"]) for row in data["days"]] == [(DAY, 1), (earlier, 1)]  # newest day first, without their own
+    assert [row["name"] for row in client.get(f"/api/teams/{cova}/reports", headers=illia, params={"day": earlier}).json()["reports"]] == ["Lina"]
+    # the company's owner, who writes none, sees everyone's
+    data = client.get(f"/api/teams/{cova}/reports", headers=dan, params={"day": DAY}).json()
+    assert [row["name"] for row in data["reports"]] == ["Mike"] and [person["name"] for person in data["missing"]] == ["Illia", "Lina"]
+    assert [(row["day"], row["reports"]) for row in data["days"]] == [(DAY, 1), (earlier, 2)]
+    assert [row["name"] for row in client.get(f"/api/teams/{cova}/reports", headers=dan, params={"day": earlier}).json()["reports"]] == ["Illia", "Lina"]
     assert client.get(f"/api/teams/{cova}/reports", headers=mike, params={"day": DAY}).status_code == 403  # a member sees only their own
     assert client.get(f"/api/teams/{cova}/reports", headers=yuki, params={"day": DAY}).status_code == 403  # another team's manager
     assert client.get(f"/api/teams/{cova}/reports", headers=nora, params={"day": DAY}).status_code == 404  # another company's team
@@ -668,16 +674,18 @@ def test_a_teams_report_opens_read_only_for_its_manager(client):
 def test_failed_rules_are_hints_and_titles_reach_the_writer(client, monkeypatch):
     seen = {}
 
-    def extract(notes, day: date, first_section: str, titles=None):
-        seen["titles"], seen["notes"] = titles, notes
+    def extract(notes, day: date, first_section: str, titles=None, done_statuses=None):
+        seen["titles"], seen["notes"], seen["statuses"] = titles, notes, done_statuses
         return Draft(done=[Task("Fixed the login page", status="Merged")], plans=[Task("Write the tests")], no_blockers=True, notes=notes)
 
     monkeypatch.setattr(main, "extract", extract)
     mike = sign_in(client, "mike")
     cova = team_id(client, mike, "Cova Team")
     body = {"team_id": cova, "notes": "issue 96 done", "day": DAY, "reviewer": "Illia", "check_ai": False, "titles": {"issue-96": "Fix the login page"}}
+    body["done_statuses"] = {"Practiced the project presentation": "In progress"}
     assert client.post("/api/reports/write", headers=mike, json=body).status_code == 200
-    assert seen == {"titles": {"issue-96": "Fix the login page"}, "notes": "issue 96 done"}  # not mixed into the AI's notes
+    # neither mixed into the AI's notes
+    assert seen == {"titles": {"issue-96": "Fix the login page"}, "notes": "issue 96 done", "statuses": {"Practiced the project presentation": "In progress"}}
     checked = client.post("/api/reports/check", headers=mike, json={"team_id": cova, "text": "- **Today**", "questions": ["Something else"], "check_ai": False}).json()
     assert {ask["ask"]: ask["hint"] for ask in checked["asks"]}["Something else"] is False
     assert any(ask["hint"] and ask["ask"].startswith("Has Yesterday") for ask in checked["asks"])  # a failed rule, nothing to answer

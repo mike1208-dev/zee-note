@@ -274,12 +274,20 @@ def title_problem(title: str) -> str:
 
 
 def extract(
-    notes: str, model: str | None = None, client=None, day: date | None = None, first_section: str = "Yesterday", titles: dict[str, str] | None = None
+    notes: str,
+    model: str | None = None,
+    client=None,
+    day: date | None = None,
+    first_section: str = "Yesterday",
+    titles: dict[str, str] | None = None,
+    done_statuses: dict[str, str] | None = None,
 ) -> Draft:
     """
     Sorts the notes into fields with the AI, then checks every field against the notes. model: llm_checks.app_model() by default.
     titles: the answers to "What is the title of", by its item ("issue-96", "PR #102"). Code gives each to its own task, not
     the AI, which could put one on another task or mix it into a sentence.
+    done_statuses: the answers to "What is the status (Done or In progress)?", by its item, the same way: as a line of the
+    notes, the AI could make the answer a note of its own.
     """
     model = model or llm_checks.app_model()
     if not notes.strip():
@@ -320,7 +328,7 @@ def extract(
         **{name: _text(data.get(name)) for name in ("reviewer", "report_date")},
         notes=notes,
     )
-    return check_facts(draft, notes, day or date.today(), first_section, titles)
+    return check_facts(draft, notes, day or date.today(), first_section, titles, done_statuses)
 
 
 def _numbers(text: str) -> set[str]:
@@ -395,6 +403,43 @@ def _has_verb(task: str, notes: str) -> bool:
     return any(word.startswith(tuple(starts)) for word in re.findall(r"[a-z]+", notes.lower())) or bool(statuses.same_words(verb, notes))
 
 
+# A label before the title, as "issue 95 fix booking list shows the wrong date". "test" only in brackets or with a
+# colon: "issue 96 test the payment flow" is the task. Before "the", "a" or "an" it's the verb: "fix the password reset
+# emails" keeps "Fix"
+LABEL_WORDS = r"(?:\[(?:feat|fix|chore|bug|test|refactor|docs)\]|(?:feat|fix|chore|bug|test|refactor|docs):|(?:feat|fix|chore|bug|refactor|docs)\b(?![^\S\n]+(?:the|a|an)\b))"
+
+
+def own_title(issue: str, notes: str) -> str:
+    """
+    What the notes themselves say about an issue, without its number, label, PR and status: "issue 96 feat send an email
+    when the password is reset, pr 101 in review" gives "Send an email when the password is reset". "" when they say too
+    little to be a title.
+    """
+    words = "|".join(re.escape(word.lower()) for word in sorted(statuses.WORDS, key=len, reverse=True))
+    # each place the notes name it, as "issue 95, 96 - done" may come before the line that says what 95 is
+    for match in re.finditer(rf"(?i)(?:\bissue[\s-]*#?|#)\s*{issue}\b[^\S\n]*[:–―-]?[^\S\n]*(?:{LABEL_WORDS}[^\S\n]*)?([^,;\n]*)", notes):
+        # up to a dash, its PR, a link, or the end of the sentence: "… is reset. no blockers" stops at "reset"
+        text = re.split(r"(?i)\s+(?:-|–|―)\s+|\s+\(?(?:pr|pull request)[\s-]*#?\d+|\s+https?://|\.(?:\s|$)", match[1])[0]
+        text = re.sub(rf"(?i)\W*\b(?:{words})\W*$", "", text).strip(" .:-")
+        if len(re.findall(r"[^\W\d_]+", text)) >= 2:
+            return text[:1].upper() + text[1:]
+    return ""
+
+
+def _changed_forms(text: str, notes: str) -> set[str]:
+    """
+    The words of the text that are another form of a word in the notes: "resets" when the notes say "reset". A word the
+    notes don't have at all, such as "Work" at the start of a plan, isn't one. Short words don't count: "to" isn't a form
+    of "today".
+    """
+    have = set(re.findall(r"[a-z']+", notes.lower()))
+    return {
+        word
+        for word in re.findall(r"[a-z']+", text.lower())
+        if len(word) >= 4 and word not in have and any(len(other) >= 4 and other != word and (word.startswith(other) or other.startswith(word)) for other in have)
+    }
+
+
 def day_hours(notes: str, first_section: str) -> dict[str, list[float]]:
     """
     The hours the notes give after "yesterday" (or "weekend") and "today".
@@ -461,10 +506,13 @@ def _list_question(question: str, items: list[str]) -> list[str]:
     return [f"{question} {'; '.join(dict.fromkeys(items))}"] if items else []
 
 
-def check_facts(draft: Draft, notes: str, day: date, first_section: str = "Yesterday", titles: dict[str, str] | None = None) -> Draft:
+def check_facts(
+    draft: Draft, notes: str, day: date, first_section: str = "Yesterday", titles: dict[str, str] | None = None, done_statuses: dict[str, str] | None = None
+) -> Draft:
     """
     Removes what the notes don't support, and adds a question for what is missing or doubtful.
     titles: the answers to "What is the title of", by its item, for the tasks that have none.
+    done_statuses: the answers to "What is the status (Done or In progress)?", by its item: the task, or "issue-96".
     """
     ask, low = draft.questions, notes.lower()
     tasks = [*draft.done, *draft.plans]
@@ -582,11 +630,47 @@ def check_facts(draft: Draft, notes: str, day: date, first_section: str = "Yeste
     vague = [item.task for item in tasks if item.task and not item.issue and (VAGUE.search(item.task) or len(item.task.split()) <= 2 and not item.refs)]
     ask += _list_question("What exactly was done, or will be done?", vague)
 
+    names = {name.lower(): name for name in statuses.WORDS}
+    # The status answers, to their tasks: the person said it, so it stands. A task the AI put among the notes or blockers
+    # this time goes back to the done ones, and the answer never becomes a note of its own
+    answered: set[int] = set()
+    unmatched = []
+    for key, answer in (done_statuses or {}).items():
+        status = names.get(answer.strip().lower(), "")
+        if not status or not key.strip():
+            continue
+        same = lambda text: _covered(key, text) > 0.8 and _covered(text, key) > 0.8  # noqa: E731
+        # the issue of the notes' line the task came from, as the AI may reword "Add booking validation" this time
+        numbers = {number for line in notes.splitlines() if _covered(key, line) > 0.8 for number in re.findall(r"(?i)\bissue[\s-]*#?(\d+)", line)}
+        numbers |= set(re.findall(r"(?i)^issue-(\d+)$", key.strip()))
+        task = next((item for item in draft.done if key in (item.task, f"issue-{item.issue}") or same(item.task)), None)
+        task = task or (next((item for item in draft.done if item.issue == next(iter(numbers))), None) if len(numbers) == 1 else None)
+        if not task:
+            for name in ("others", "blockers"):
+                if found := next((text for text in getattr(draft, name) if same(text)), None):
+                    getattr(draft, name).remove(found)
+                    task = Task(found)
+                    draft.done.append(task)
+                    break
+        if task:
+            task.status, task.ref_statuses = status, {}
+            answered.add(id(task))
+        else:
+            unmatched.append(f"{key} ({status})")
+        worded += f"\nStatus of {key}: {status}"
+    # said, not lost without a word: the answer stays in the notes, and the person says where it goes
+    ask += _list_question("Which task is this status for? It matches none in the report:", unmatched)
+    for name in ("others", "blockers"):  # "In progress" alone, from an answer, is about a task, never a note
+        setattr(draft, name, [text for text in getattr(draft, name) if text.strip().strip(".").lower() not in names])
+    if worded != notes:
+        draft.notes = worded  # the saved notes keep the answers
+
     # Statuses: the AI's one is kept only if the notes support it
     known = statuses.by_number(notes)
     unclear, unclear_prs, conflicts = [], [], []
-    names = {name.lower(): name for name in statuses.WORDS}
     for item in draft.done:
+        if id(item) in answered:
+            continue
         pulls = [ref for ref in _links(item.refs, "") if "/issues/" not in ref]
         given = {ref: names.get((item.ref_statuses.get(ref) or ("" if len(pulls) > 1 else item.status)).lower(), "") for ref in pulls}
         item.status = names.get(item.status.lower(), "")
@@ -633,6 +717,11 @@ def check_facts(draft: Draft, notes: str, day: date, first_section: str = "Yeste
     if draft.blockers:
         draft.no_blockers = False
 
+    # An issue's title in the person's own words: the AI sometimes rewrites it, and breaks it ("Email sent when the password
+    # is resets" for "send an email when the password is reset"). Its own wording is kept when the AI changed a word's form
+    for item in tasks:
+        if item.issue and item.task and not _is_japanese(notes) and _changed_forms(item.task, worded) and (own := own_title(item.issue, notes)):
+            item.task = own
     texts = [*(text for item in tasks for text in (item.task, item.purpose)), *draft.blockers, *draft.others, draft.overall]
     doubtful = []
     for line in filter(None, texts):
