@@ -47,6 +47,7 @@ ASKS = (
     "Your notes say both that this is finished and that it isn't. Which is right?",
     "What is the status (Done or In progress)?",
     "What is the status of the PR (for example Merged or In review)?",
+    "Which task is this status for? It matches none in the report:",
     "Is this right? It isn't clearly in your notes:",
     "Is this a plan, or is it done already?",
     "Write this in English:",

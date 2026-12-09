@@ -403,7 +403,8 @@ def _has_verb(task: str, notes: str) -> bool:
     return any(word.startswith(tuple(starts)) for word in re.findall(r"[a-z]+", notes.lower())) or bool(statuses.same_words(verb, notes))
 
 
-LABEL_WORDS = r"(?:feat|fix|chore|bug|test|refactor|docs)"
+# A label before the title. "test" only in brackets or with a colon: "issue 96 test the payment flow" is the task
+LABEL_WORDS = r"(?:\[(?:feat|fix|chore|bug|test|refactor|docs)\]|test:|(?:feat|fix|chore|bug|refactor|docs)\b:?)"
 
 
 def own_title(issue: str, notes: str) -> str:
@@ -414,8 +415,9 @@ def own_title(issue: str, notes: str) -> str:
     """
     words = "|".join(re.escape(word.lower()) for word in sorted(statuses.WORDS, key=len, reverse=True))
     # each place the notes name it, as "issue 95, 96 - done" may come before the line that says what 95 is
-    for match in re.finditer(rf"(?i)(?:\bissue[\s-]*#?|#)\s*{issue}\b[^\S\n]*[:–―-]?[^\S\n]*(?:\[?{LABEL_WORDS}\]?\b[^\S\n]*)?([^,;\n]*)", notes):
-        text = re.split(r"(?i)\s+(?:-|–|―)\s+|\s+\(?(?:pr|pull request)[\s-]*#?\d+|\s+https?://", match[1])[0]
+    for match in re.finditer(rf"(?i)(?:\bissue[\s-]*#?|#)\s*{issue}\b[^\S\n]*[:–―-]?[^\S\n]*(?:{LABEL_WORDS}[^\S\n]*)?([^,;\n]*)", notes):
+        # up to a dash, its PR, a link, or the end of the sentence: "… is reset. no blockers" stops at "reset"
+        text = re.split(r"(?i)\s+(?:-|–|―)\s+|\s+\(?(?:pr|pull request)[\s-]*#?\d+|\s+https?://|\.(?:\s|$)", match[1])[0]
         text = re.sub(rf"(?i)\W*\b(?:{words})\W*$", "", text).strip(" .:-")
         if len(re.findall(r"[^\W\d_]+", text)) >= 2:
             return text[:1].upper() + text[1:]
@@ -425,13 +427,14 @@ def own_title(issue: str, notes: str) -> str:
 def _changed_forms(text: str, notes: str) -> set[str]:
     """
     The words of the text that are another form of a word in the notes: "resets" when the notes say "reset". A word the
-    notes don't have at all, such as "Work" at the start of a plan, isn't one.
+    notes don't have at all, such as "Work" at the start of a plan, isn't one. Short words don't count: "to" isn't a form
+    of "today".
     """
     have = set(re.findall(r"[a-z']+", notes.lower()))
     return {
         word
         for word in re.findall(r"[a-z']+", text.lower())
-        if word not in have and any(len(other) >= 4 and other != word and (word.startswith(other) or other.startswith(word)) for other in have)
+        if len(word) >= 4 and word not in have and any(len(other) >= 4 and other != word and (word.startswith(other) or other.startswith(word)) for other in have)
     }
 
 
@@ -629,12 +632,17 @@ def check_facts(
     # The status answers, to their tasks: the person said it, so it stands. A task the AI put among the notes or blockers
     # this time goes back to the done ones, and the answer never becomes a note of its own
     answered: set[int] = set()
+    unmatched = []
     for key, answer in (done_statuses or {}).items():
         status = names.get(answer.strip().lower(), "")
         if not status or not key.strip():
             continue
         same = lambda text: _covered(key, text) > 0.8 and _covered(text, key) > 0.8  # noqa: E731
+        # the issue of the notes' line the task came from, as the AI may reword "Add booking validation" this time
+        numbers = {number for line in notes.splitlines() if _covered(key, line) > 0.8 for number in re.findall(r"(?i)\bissue[\s-]*#?(\d+)", line)}
+        numbers |= set(re.findall(r"(?i)^issue-(\d+)$", key.strip()))
         task = next((item for item in draft.done if key in (item.task, f"issue-{item.issue}") or same(item.task)), None)
+        task = task or (next((item for item in draft.done if item.issue == next(iter(numbers))), None) if len(numbers) == 1 else None)
         if not task:
             for name in ("others", "blockers"):
                 if found := next((text for text in getattr(draft, name) if same(text)), None):
@@ -645,7 +653,11 @@ def check_facts(
         if task:
             task.status, task.ref_statuses = status, {}
             answered.add(id(task))
+        else:
+            unmatched.append(f"{key} ({status})")
         worded += f"\nStatus of {key}: {status}"
+    # said, not lost without a word: the answer stays in the notes, and the person says where it goes
+    ask += _list_question("Which task is this status for? It matches none in the report:", unmatched)
     for name in ("others", "blockers"):  # "In progress" alone, from an answer, is about a task, never a note
         setattr(draft, name, [text for text in getattr(draft, name) if text.strip().strip(".").lower() not in names])
     if worded != notes:

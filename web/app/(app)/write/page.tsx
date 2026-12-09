@@ -164,7 +164,7 @@ export default function WritePage() {
   const usesGreeting = layout?.greeting ?? true;
 
   function settingsOk(): boolean {
-    const hoursProblem = (value: string) => (value === "" || Number(value) < 0 || Number(value) > 24 ? "Input correctly." : "");
+    const hoursProblem = (value: string) => (value === "" || Number(value) < 0 || Number(value) > 24 ? "Enter hours from 0 to 24." : "");
     const found: Partial<Record<Field, string>> = {
       reviewer: mine.reviewer.trim() ? "" : "Write who checks your report.",
       day: day ? "" : "Pick the date of the report.",
@@ -199,8 +199,9 @@ export default function WritePage() {
 
   const stopped = (e: unknown) => (e as { status?: number }).status === STOPPED;
 
-  // The settings the report was written with, so Write report can show it as it is when nothing changed since
-  const settingsNow = () => JSON.stringify({ day, firstSection, hours, mine });
+  // The team, notes and settings the report was written with, so Write report can show it as it is when nothing changed
+  // since. Notes edited after Check notes are written again, with the AI
+  const settingsNow = () => JSON.stringify({ team: team!.id, notes, day, firstSection, hours, mine });
 
   // What failed, so Try again does it again. The notes, questions and answers stay
   function fail(step: "checking" | "writing", error: Error) {
@@ -245,10 +246,13 @@ export default function WritePage() {
         card?.querySelector<HTMLElement>("input, [role=combobox], .card-foot .btn.main")?.focus({ preventScroll: true });
       });
     } catch (e) {
+      // stopped after another team was chosen: that team's page is its own, so nothing is put back into it
       if (stopped(e)) {
-        setWritten(before.written);
-        setChecked(before.checked);
-        setAsked(before.asked);
+        if (teamNow.current === forTeam) {
+          setWritten(before.written);
+          setChecked(before.checked);
+          setAsked(before.asked);
+        }
       } else if (teamNow.current === forTeam) fail("checking", e as Error);
     } finally {
       setBusy("");
@@ -280,8 +284,10 @@ export default function WritePage() {
       if (teamNow.current === forTeam) show(withEarlierRules(result, asked!));
     } catch (e) {
       if (stopped(e)) {
-        setWritten(before.written);
-        setChecked(before.checked);
+        if (teamNow.current === forTeam) {
+          setWritten(before.written);
+          setChecked(before.checked);
+        }
       } else if (teamNow.current === forTeam) fail("writing", e as Error);
     } finally {
       setBusy("");
@@ -355,6 +361,8 @@ export default function WritePage() {
   const longDay = day ? new Date(`${day}T00:00`).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" }) : "";
   const run = checked?.rules.filter((rule) => rule.status !== "SKIP") ?? [];
   const passed = run.filter((rule) => rule.status === "PASS").length;
+  // the points that aren't questions (the API gives each point its ask, in the same order); without the questions, all
+  const openPoints = checked?.points.filter((_, i) => !asked || checked.asks[i]?.hint) ?? [];
 
   return (
     <>
@@ -485,13 +493,14 @@ export default function WritePage() {
               )}
               {written && checked && (
                 <>
-                  {/* with the questions open, they show what is still open; edits checked again show it here */}
-                  {!asked && checked.points.length > 0 && (
+                  {/* the points with nothing to answer, such as a failed rule: the questions card lists only questions,
+                      so they show here */}
+                  {openPoints.length > 0 && (
                     <div className="card-body" style={{ paddingBottom: 0 }}>
                       <div className="notice">
-                        <b>{checked.points.length} point{checked.points.length === 1 ? " is" : "s are"} still open.</b> Fix {checked.points.length === 1 ? "it" : "them"} in Edit, or copy and save it as it is.
+                        <b>{openPoints.length} point{openPoints.length === 1 ? " is" : "s are"} still open.</b> Fix {openPoints.length === 1 ? "it" : "them"} in Edit, or copy and save it as it is.
                         <ul className="points">
-                          {checked.points.map((point) => <li key={point}>{point}</li>)}
+                          {openPoints.map((point) => <li key={point}>{point}</li>)}
                         </ul>
                       </div>
                     </div>

@@ -800,6 +800,39 @@ def test_a_status_answer_stays_with_its_task():
     assert not any(question.startswith("What is the status") for question in draft.questions)
 
 
+@pytest.mark.parametrize(
+    "notes, title",
+    [
+        ("issue 96 send an email when the password is reset. no blockers", "Send an email when the password is reset"),
+        ("issue 96 test the payment flow", "Test the payment flow"),
+        ("issue 96 [test] the payment flow works on mobile", "The payment flow works on mobile"),
+    ],
+)
+def test_own_title_stops_at_the_sentence_and_keeps_test_as_a_word(notes, title):
+    from checker.writer import own_title
+
+    assert own_title("96", notes) == title
+
+
+def test_to_isnt_another_form_of_today():
+    from checker.writer import _changed_forms
+
+    assert _changed_forms("Move to the new page", "today: move the new page") == set()
+
+
+def test_a_status_answer_finds_its_task_by_the_issue_when_the_ai_rewords_it():
+    answer = {**ANSWER, "done": [{"task": "Added validation to booking", "issue": "96", "status": "", "refs": []}], "plans": []}
+    draft = extract("yesterday issue 96 add booking validation. no blockers", client=FakeClient(answer), day=date(2026, 11, 25), done_statuses={"Add booking validation": "Done"})
+    assert draft.done[0].status == "Done" and not any(question.startswith("Which task is this status for") for question in draft.questions)
+
+
+def test_a_status_answer_that_matches_no_task_is_asked_about():
+    answer = {**ANSWER, "done": [{"task": "Fix the login page", "issue": "95", "status": "Done", "refs": []}], "plans": []}
+    draft = extract("issue 95 fix the login page done. no blockers", client=FakeClient(answer), day=date(2026, 11, 25), done_statuses={"Write the release notes": "In progress"})
+    assert "Which task is this status for? It matches none in the report: Write the release notes (In progress)" in draft.questions
+    assert "Status of Write the release notes: In progress" in draft.notes
+
+
 def test_a_status_answer_reaches_a_task_the_ai_kept():
     answer = {**ANSWER, "done": [{"task": "Practiced the project presentation", "issue": "", "status": "", "refs": []}], "plans": []}
     draft = extract("practiced the project presentation. no blockers", client=FakeClient(answer), day=date(2026, 11, 25), done_statuses={"Practiced the project presentation": "Done"})
