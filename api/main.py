@@ -18,7 +18,7 @@ from typing import Annotated, Literal
 
 import psycopg
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
@@ -651,11 +651,31 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
         return {"id": report_id, "replaced": replaced}
 
     @app.get("/api/reports")
-    def my_reports(user=Depends(signed_in), conn: psycopg.Connection = Database):
+    def my_reports(
+        user=Depends(signed_in),
+        conn: psycopg.Connection = Database,
+        limit: int = Query(30, ge=1, le=100),
+        before: int | None = None,
+        team_id: int | None = None,
+    ):
+        """
+        My reports, newest first, a page at a time. before: the last report shown, so the page goes on after it. team_id:
+        that team's reports, and those of teams I've left, which no menu can choose any more.
+        """
+        where, values = "email = %s", [user["email"]]
+        if before is not None:
+            last = conn.execute("select day, id from reports where id = %s and email = %s", (before, user["email"])).fetchone()
+            if last is None:
+                raise HTTPException(404, "That report isn't in your reports any more. Reload the page.")
+            where += " and (day, reports.id) < (%s, %s)"
+            values += [last["day"], last["id"]]
+        if team_id is not None:
+            where += " and (team_id = %s or team_id not in (select team_id from members where email = %s))"
+            values += [team_id, user["email"]]
         rows = conn.execute(
             "select reports.id, day, team_id, teams.name as team, substr(text, 1, 300) as text, " + UTC_TIME.format("created_at") + " as created_at"
-            " from reports join teams on teams.id = team_id where email = %s order by day desc, reports.id desc",
-            (user["email"],),
+            f" from reports join teams on teams.id = team_id where {where} order by day desc, reports.id desc limit %s",
+            (*values, limit),
         )
         return [dict(row) for row in rows]
 

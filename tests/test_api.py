@@ -2,7 +2,7 @@ import json
 import os
 import sys
 import uuid
-from datetime import date
+from datetime import date, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -274,6 +274,22 @@ def test_only_team_people_write_and_the_owner_doesnt(client, no_ai):
     assert client.post("/api/reports/write", headers=leo, json=body).status_code == 403
     assert client.post("/api/reports/write", headers=sign_in(client, "dan"), json=body).status_code == 403
     assert client.post("/api/reports", headers=leo, json={"team_id": app_team, "day": DAY, "text": "x"}).status_code == 403
+
+
+def test_my_reports_come_a_page_at_a_time(client):
+    mike = sign_in(client, "mike")
+    app_team = team_id(client, mike, "Cova Team")
+    days = [(date.today() - timedelta(days=n)).isoformat() for n in range(35)]
+    for day in days:
+        client.post("/api/reports", headers=mike, json={"team_id": app_team, "day": day, "text": f"- **Today** {day}"})
+    first = client.get("/api/reports?limit=30", headers=mike).json()
+    assert [row["day"] for row in first] == days[:30]  # newest first
+    rest = client.get(f"/api/reports?limit=30&before={first[-1]['id']}", headers=mike).json()
+    assert [row["day"] for row in rest] == days[30:]
+    assert client.get(f"/api/reports?team_id={app_team}", headers=mike).json() == first  # 30 by default
+    assert client.get("/api/reports?limit=500", headers=mike).status_code == 422
+    other = client.get(f"/api/reports?before={first[0]['id']}", headers=sign_in(client, "lina"))
+    assert other.status_code == 404  # not her report
 
 
 def test_saved_reports_are_only_mine(client):
