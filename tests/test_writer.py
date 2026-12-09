@@ -806,6 +806,8 @@ def test_a_status_answer_stays_with_its_task():
         ("issue 96 send an email when the password is reset. no blockers", "Send an email when the password is reset"),
         ("issue 96 test the payment flow", "Test the payment flow"),
         ("issue 96 [test] the payment flow works on mobile", "The payment flow works on mobile"),
+        ("issue 96 fix the password reset emails", "Fix the password reset emails"),
+        ("issue 96 fix: the password reset emails", "The password reset emails"),
     ],
 )
 def test_own_title_stops_at_the_sentence_and_keeps_test_as_a_word(notes, title):

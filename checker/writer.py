@@ -403,8 +403,10 @@ def _has_verb(task: str, notes: str) -> bool:
     return any(word.startswith(tuple(starts)) for word in re.findall(r"[a-z]+", notes.lower())) or bool(statuses.same_words(verb, notes))
 
 
-# A label before the title. "test" only in brackets or with a colon: "issue 96 test the payment flow" is the task
-LABEL_WORDS = r"(?:\[(?:feat|fix|chore|bug|test|refactor|docs)\]|test:|(?:feat|fix|chore|bug|refactor|docs)\b:?)"
+# A label before the title, as "issue 95 fix booking list shows the wrong date". "test" only in brackets or with a
+# colon: "issue 96 test the payment flow" is the task. Before "the", "a" or "an" it's the verb: "fix the password reset
+# emails" keeps "Fix"
+LABEL_WORDS = r"(?:\[(?:feat|fix|chore|bug|test|refactor|docs)\]|(?:feat|fix|chore|bug|test|refactor|docs):|(?:feat|fix|chore|bug|refactor|docs)\b(?![^\S\n]+(?:the|a|an)\b))"
 
 
 def own_title(issue: str, notes: str) -> str:
