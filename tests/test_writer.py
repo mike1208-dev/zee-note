@@ -1083,3 +1083,35 @@ def test_a_vague_task_with_an_apostrophe_is_asked_too():
 def test_a_secret_in_an_answer_is_never_sent():
     with pytest.raises(WriterError, match="An answer you gave"):
         extract(NOTES, client=FakeClient(ANSWER), titles={"issue-1": "Fix"}, exact={"issue-1": "use key ghp_" + "a" * 36})
+
+
+def test_one_line_with_a_done_and_an_unfinished_task_stays_two():
+    answer = {**ANSWER, "done": [{"task": "Fixed the header", "status": "Done"}, {"task": "Started the footer redesign", "status": "In progress"}]}
+    draft = extract("yesterday: fixed the header and started the footer redesign\nno blockers", client=FakeClient(answer), day=date(2026, 11, 25))
+    assert [(item.task, item.status) for item in draft.done] == [("Fixed the header", "Done"), ("Started the footer redesign", "In progress")]
+
+
+def test_an_answer_that_matches_no_task_is_kept_and_asked_about():
+    draft = extract(
+        NOTES_NO_DAYS, client=FakeClient(ANSWER_NO_DAYS), day=date(2026, 11, 25),
+        exact={"Continue notification feature": "Add the email notifications"}, issues={"https://docs.example.com/spec": "5"},
+    )
+    assert "Which task is this answer for? It matches none in the report: Continue notification feature (Add the email notifications); https://docs.example.com/spec (issue-5)" in draft.questions
+    assert "Add the email notifications" in draft.notes and "issue-5" in draft.notes
+
+
+def test_a_task_that_only_names_a_meeting_word_isnt_a_meeting():
+    from checker.writer import MEETING
+
+    assert MEETING.search("Attended the daily meeting and shared the status") and MEETING.search("Took part in the sprint planning")
+    assert not MEETING.search("Joined the sessions table with users for the report query")
+    assert not MEETING.search("Go to production after the demos feature passes QA")
+
+
+def test_finished_work_or_no_blockers_never_asks_is_this_a_blocker():
+    answer = {**ANSWER, "done": [{"task": "Fixed checkout where the coupon wasn't applied"}], "plans": [{"task": "Write unit tests"}], "blockers": [], "no_blockers": True}
+    draft = extract("yesterday: fixed checkout where the coupon wasn't applied\ntoday: write unit tests\nblocker: none", client=FakeClient(answer), day=date(2026, 11, 25))
+    assert not asked(draft, "Is this a blocker?")
+    draft = extract(NOTES_NO_DAYS.replace("\nreviewer has not provided feedback yet", "\nfixed checkout where the coupon wasn't applied"), day=date(2026, 11, 25),
+                    client=FakeClient({**ANSWER_NO_DAYS, "done": [*ANSWER_NO_DAYS["done"], {"task": "Fixed checkout where the coupon wasn't applied"}], "others": []}))
+    assert not asked(draft, "Is this a blocker?")

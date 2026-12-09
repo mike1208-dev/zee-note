@@ -369,10 +369,12 @@ REMARK = re.compile(
 )
 # A meeting someone attended is over once it's in the notes: it has no status to ask about
 MEETING = re.compile(
-    r"(?i)^(?:(?:attend(?:ed)?|join(?:ed)?|t(?:ook|ake) part in|participat(?:ed|e) in|went to|go to)\b.*"
+    r"(?i)^(?:(?:attend(?:ed)?|join(?:ed)?|t(?:ook|ake) part in|participat(?:ed|e) in|went to|go to)\s+(?:[\w'’-]+\s+){0,3}"
     # "had" only right before the meeting: "Had a sync with QA", but not "Had to fix the session timeout bug"
     r"|ha(?:d|ve)\s+(?:a|an|the|our|my|this|today['’]s)\s+(?:[\w-]+\s+){0,2})"
-    r"\b(?:meetings?|stand-?ups?|calls?|syncs?|demos?|sessions?|trainings?|workshops?|interviews?|retros?|retrospectives?|1on1s?|one-on-ones?|scrums?|plannings?)\b"
+    r"(?:meetings?|stand-?ups?|calls?|syncs?|demos?|sessions?|trainings?|workshops?|interviews?|retros?|retrospectives?|1on1s?|one-on-ones?|scrums?|plannings?)"
+    # the meeting ends the phrase: not "Joined the sessions table with users" or "Go to production after the demos feature"
+    r"(?=\s*$|\s*[,.;:!)(–—-]|\s+(?:with|about|on|for|and|to|at|in|of|from|where|today|yesterday|this|by)\b)"
 )
 # Words that place work on a day: without any, the notes don't say what was done and what is planned
 # A heading such as "Done:" or "Plan:", or a weekday, places them too
@@ -550,7 +552,8 @@ def _join_split(tasks: list[Task], notes: str) -> None:
     i = 0
     while i < len(tasks) - 1:
         first, second = tasks[i], tasks[i + 1]
-        plain = all(item.task and not item.issue and not item.refs for item in (first, second))
+        # not with two statuses: "fixed the header and started the footer redesign" is done and in progress, so two
+        plain = all(item.task and not item.issue and not item.refs for item in (first, second)) and not (first.status and second.status and first.status.lower() != second.status.lower())
         line = next((line for line in lines if all(_covered(item.task, line) > 0.8 for item in (first, second))), "") if plain else ""
         before, after = (re.split(r"(?i)\band\b", line, maxsplit=1) + [""])[:2] if line else ("", "")
         if line and _covered(first.task, before) > 0.8 and _covered(second.task, after) > 0.8 and not re.search(r"[,;]", line):
@@ -691,22 +694,31 @@ def check_facts(
             return renamed[key]
         if found := next((item for item in tasks if key in (item.task, f"issue-{item.issue}", *item.refs)), None):
             return found
-        if re.fullmatch(r"(?i)(?:issue-|pr #)\d+|https?://\S+", key):
-            number = re.findall(r"\d+", key)[-1]
+        if re.fullmatch(r"(?i)(?:issue-|pr #)\d+|https?://\S+", key) and (found_numbers := re.findall(r"\d+", key)):  # a link may have none
+            number = found_numbers[-1]
             return next((item for item in tasks if number == item.issue or any(number in _numbers(ref) for ref in item.refs)), None)
         return next((item for item in tasks if item.task and _covered(key, item.task) > 0.8 and _covered(item.task, key) > 0.8), None)
 
+    # an answer that matches no task in the report any more is kept with the notes, and asked about: never lost unsaid
+    lost: list[str] = []
     for key, text in (exact or {}).items():
         text = text.strip()
-        if text and not title_problem(text) and (item := task_of(key)):
+        if not text:
+            continue
+        worded += f"\n{key}: {text}"
+        if not title_problem(text) and (item := task_of(key)):
             renamed[key.strip()] = item  # its other answers, given to the words the question showed, still find it
             item.task = text[:1].upper() + text[1:]
-            worded += f"\n{key}: {text}"
+        else:
+            lost.append(f"{key} ({text})")
     for key, answer in (issues or {}).items():
         number = next(iter(re.findall(r"\d+", answer)), "")
-        if not number or not (item := task_of(key)):
+        if not number:
             continue
         worded += f"\nIssue of {key}: issue-{number}"
+        if not (item := task_of(key)):
+            lost.append(f"{key} (issue-{number})")
+            continue
         about_pr = item.refs and (not item.task or PR_ONLY.fullmatch(item.task.strip(" .")))  # such as "Merged PR 140"
         if about_pr and (owner := next((other for other in tasks if other.issue == number and other is not item), None)):
             for ref in item.refs:  # a PR goes under its issue, with its status, and isn't a task of its own
@@ -725,9 +737,13 @@ def check_facts(
     placed: set[int] = set()
     said_done: set[int] = set()
     for key, answer in (days or {}).items():
-        if not (item := task_of(key)) or not answer.strip():
+        if not answer.strip():
             continue
         done = answer.strip().lower().startswith("done")
+        if not (item := task_of(key)):
+            worded += f"\n{key}: {'done already' if done else 'a plan for today'}"
+            lost.append(f"{key} ({'done already' if done else 'a plan for today'})")
+            continue
         source, target = (draft.plans, draft.done) if done else (draft.done, draft.plans)
         if item in source:
             source.remove(item)
@@ -739,6 +755,7 @@ def check_facts(
             said_done.add(id(item))
         placed.add(id(item))
         worded += f"\n{key}: {'done already' if done else 'a plan for today'}"
+    ask += _list_question("Which task is this answer for? It matches none in the report:", lost)
     blocker_said = {key.strip().lower() for key in (blockers or {})}
     for key, answer in (blockers or {}).items():
         if not answer.strip().lower().startswith("y"):
@@ -895,11 +912,12 @@ def check_facts(
         ]
     ask += _list_question("Is this a plan, or is it done already?", past)
     # a line that sounds like a blocker, outside Blockers: asked, as the notes may not say "blocker"
+    # Not when the notes say there are none, and never finished work: "fixed checkout where the coupon wasn't applied"
     blocking = [
         text
-        for text in [*draft.others, *(item.task for item in tasks if item.task and not item.issue and not item.refs and not item.status)]
+        for text in [*draft.others, *(item.task for item in draft.plans if item.task and not item.issue and not item.refs and not item.status)]
         if BLOCKING.search(text) and text not in draft.blockers and text.strip().lower() not in blocker_said
-    ]
+    ] if not draft.no_blockers else []
     ask += _list_question("Is this a blocker?", blocking)
     ask += _list_question("Write this in English:", [line for line in texts if _is_japanese(line)])
     if _is_japanese(notes):

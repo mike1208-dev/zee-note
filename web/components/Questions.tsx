@@ -10,7 +10,7 @@ const rowsOf = (ask: Ask) => (ask.items.length ? ask.items : [""]);
 
 // What to write in a box, shown in it until something is written
 const HINTS: Record<string, string> = {
-  "Which issue is this for?": "The issue number, such as 125. Leave it empty if there's none",
+  "Which issue is this for?": "The issue number, such as 125. Tick Skip if there's none",
   "Which issue is this PR for?": "The issue number, such as 125",
   "What exactly was done, or will be done?": "Such as: Add email notifications for new orders",
   "What is the title of:": "Such as: Fix the login redirect",
@@ -45,7 +45,8 @@ export function titleProblem(title: string): string {
   return "";
 }
 
-const problemOf = (ask: Ask, answer: string | undefined) => (ask.ask === TITLE && answer?.trim() ? titleProblem(answer) : "");
+// a clearer task goes in the report as its words, so it's checked as a title is (as in checker/writer.py)
+const problemOf = (ask: Ask, answer: string | undefined) => ((ask.ask === TITLE || ask.ask === BY_ITEM.exact) && answer?.trim() ? titleProblem(answer) : "");
 
 // The answers written as notes, "item: answer". An empty box is skipped, and so are the answers that go on their own
 // (titles, statuses, BY_ITEM) and the rules' hints
