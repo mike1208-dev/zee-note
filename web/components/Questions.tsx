@@ -8,6 +8,14 @@ import { Spinner } from "@/components/Spinner";
 
 const rowsOf = (ask: Ask) => (ask.items.length ? ask.items : [""]);
 
+// What to write in a box, shown in it until something is written
+const HINTS: Record<string, string> = {
+  "Which issue is this for?": "The issue number, such as 125. Leave it empty if there's none",
+  "Which issue is this PR for?": "The issue number, such as 125",
+  "What exactly was done, or will be done?": "Such as: Add email notifications for new orders",
+  "What is the title of:": "Such as: Fix the login redirect",
+};
+
 // A status is picked, so it's always a word the checker knows
 const CHOICES: Record<string, string[]> = {
   "What is the status (Done or In progress)?": ["Done", "In progress"],
@@ -91,7 +99,7 @@ export function titlesOf(asks: Ask[], answers: Record<string, string>): Record<s
 
 // Each item of a question has its own box. A failed rule is a hint, with nothing to answer: it shows what the report
 // still lacks. "open" is what the written report still asks, or null before it's written
-export function Questions({ asks, answers, onAnswer, open, disabled, writing, checking, waiting, onWrite, onStop, onCheck }: {
+export function Questions({ asks, answers, onAnswer, open, disabled, writing, waiting, onWrite, onStop }: {
   asks: Ask[];
   answers: Record<string, string>;
   onAnswer: (key: string, value: string) => void;
@@ -100,8 +108,6 @@ export function Questions({ asks, answers, onAnswer, open, disabled, writing, ch
   writing: boolean;
   onWrite: () => void;
   onStop: () => void; // while writing, the button stops it
-  onCheck: () => void; // Check notes again, after the notes were changed
-  checking: boolean; // checking again from here: its button stops it
   waiting: boolean; // the notes are being checked: it shows over the questions, which are about to change
 }) {
   const [shown, setShown] = useState(false); // a title's problem shows under its box once Write report was clicked
@@ -169,7 +175,7 @@ export function Questions({ asks, answers, onAnswer, open, disabled, writing, ch
                   <Select labelledBy={`ask-${key}`} value={answers[key] ?? ""} onChange={(value) => onAnswer(key, value)} disabled={disabled}
                     options={[{ value: "", label: "Skip" }, ...CHOICES[ask.ask].map((choice) => ({ value: choice, label: choice }))]} />
                 ) : (
-                  <input id={`answer-${key}`} aria-labelledby={`ask-${key}`} value={answers[key] ?? ""} disabled={disabled}
+                  <input id={`answer-${key}`} aria-labelledby={`ask-${key}`} value={answers[key] ?? ""} disabled={disabled} placeholder={HINTS[ask.ask]}
                     aria-invalid={Boolean(problem && shown)} aria-describedby={problem && shown ? `problem-${key}` : undefined}
                     onChange={(event) => onAnswer(key, event.target.value)}
                     onKeyDown={(event) => event.key === "Enter" && event.preventDefault()} /* Enter would check the notes again */ />
@@ -185,27 +191,15 @@ export function Questions({ asks, answers, onAnswer, open, disabled, writing, ch
       </div>
       <div className="card-foot">
         <span className="faint small">{count === 0 ? "Nothing to answer." : "Your answers are added to your notes."}</span>
-        <div className="row">
-          {/* with questions, the notes may be changed to answer them: checking again is here too, beside Write report */}
-          {checking ? (
-            <button key="stop-check" type="button" className="btn" onClick={onStop}>
-              <Icon name="stop" size={12} /> Stop
-            </button>
-          ) : count > 0 && !writing && (
-            <button key="check" type="button" className="btn" onClick={onCheck} disabled={disabled}>
-              <Icon name="refresh" size={14} /> Check again
-            </button>
-          )}
-          {writing ? (
-            <button type="button" className="btn" onClick={onStop}>
-              <Icon name="stop" size={12} /> Stop
-            </button>
-          ) : (
-            <button type="button" className="btn main" onClick={write} disabled={disabled}>
-              Write report <Icon name="arrow" size={14} />
-            </button>
-          )}
-        </div>
+        {writing ? (
+          <button type="button" className="btn" onClick={onStop}>
+            <Icon name="stop" size={12} /> Stop
+          </button>
+        ) : (
+          <button type="button" className="btn main" onClick={write} disabled={disabled}>
+            Write report <Icon name="arrow" size={14} />
+          </button>
+        )}
       </div>
     </section>
   );

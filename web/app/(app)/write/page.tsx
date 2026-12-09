@@ -68,7 +68,6 @@ export default function WritePage() {
   const [hours, setHours] = useState<[string, string]>(["", ""]);
   const [mine, setMine] = useState({ reviewer: "", repo: "", greeting: "" });
   const [busy, setBusy] = useState<"" | "checking" | "writing">("");
-  const [checkFrom, setCheckFrom] = useState<"notes" | "questions">("notes"); // the button that started the check: Stop shows there
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState("");
   const [failed, setFailed] = useState<"" | "checking" | "writing">(""); // the step the error is from
@@ -221,10 +220,9 @@ export default function WritePage() {
   }
 
   // First the notes are checked. With nothing to ask, the report is ready; otherwise the questions come first
-  async function checkNotes(event?: React.FormEvent, from: "notes" | "questions" = "notes") {
+  async function checkNotes(event?: React.FormEvent) {
     event?.preventDefault();
     if (!settingsOk()) return;
-    setCheckFrom(from);
     setBusy("checking");
     setError("");
     setFailed("");
@@ -431,7 +429,7 @@ export default function WritePage() {
                 {/* while checking, the same place stops it. Only "Stop": the report card below shows that it's checking.
                     Two buttons with their own keys, never one that changes: the click on Stop ends the check, the page
                     draws Check notes again before the click is done, and the browser would take it as a submit */}
-                {busy === "checking" && checkFrom === "notes" ? (
+                {busy === "checking" ? (
                   <button key="stop" type="button" className="btn" onClick={(event) => { event.preventDefault(); stop(); }}>
                     <Icon name="stop" size={12} /> Stop
                   </button>
@@ -453,8 +451,8 @@ export default function WritePage() {
             {/* the notes stay editable: Check notes again asks again */}
             {asked && (
               <Questions asks={asked.asks} answers={answers} onAnswer={(key, value) => setAnswers({ ...answers, [key]: value })} open={checked?.asks ?? null}
-                disabled={writing} writing={busy === "writing"} onWrite={writeWithAnswers} onStop={stop} onCheck={() => checkNotes(undefined, "questions")}
-                checking={busy === "checking" && checkFrom === "questions"} waiting={busy === "checking"} />
+                disabled={writing} writing={busy === "writing"} onWrite={writeWithAnswers} onStop={stop}
+                waiting={busy === "checking"} />
             )}
             {/* before the first check too, so the three steps are all on the page; the wait shows here */}
             {!asked && (
