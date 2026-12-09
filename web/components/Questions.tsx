@@ -97,12 +97,26 @@ export function titlesOf(asks: Ask[], answers: Record<string, string>): Record<s
   );
 }
 
+// A question's item the person chose to skip: kept by its words, so it stays skipped when the notes are checked again
+export const skipId = (ask: Ask, item: string) => `${ask.ask}\n${item}`;
+
+// The answers without the skipped items: what's in a skipped box is never sent
+export function withoutSkipped(asks: Ask[], answers: Record<string, string>, skips: Record<string, boolean>): Record<string, string> {
+  return Object.fromEntries(Object.entries(answers).filter(([key]) => {
+    const [i, j] = key.split("-").map(Number);
+    const ask = asks[i];
+    return !ask || !skips[skipId(ask, rowsOf(ask)[j] ?? "")];
+  }));
+}
+
 // Each item of a question has its own box. A failed rule is a hint, with nothing to answer: it shows what the report
 // still lacks. "open" is what the written report still asks, or null before it's written
-export function Questions({ asks, answers, onAnswer, open, disabled, writing, waiting, onWrite, onStop }: {
+export function Questions({ asks, answers, onAnswer, skips, onSkip, open, disabled, writing, waiting, onWrite, onStop }: {
   asks: Ask[];
   answers: Record<string, string>;
   onAnswer: (key: string, value: string) => void;
+  skips: Record<string, boolean>; // the items skipped on purpose (skipId): handled, and not shown again as open points
+  onSkip: (id: string, skipped: boolean) => void;
   open: Ask[] | null;
   disabled: boolean;
   writing: boolean;
@@ -116,12 +130,15 @@ export function Questions({ asks, answers, onAnswer, open, disabled, writing, wa
   const questions = asks.filter((ask) => !ask.hint && !ask.notice);
   const notices = asks.filter((ask) => ask.notice);
   const count = questions.reduce((sum, ask) => sum + rowsOf(ask).length, 0);
-  // nothing to ask is a step of its own too: Write report shows the report, so each button does one thing
-  const done = count === 0 || (open !== null && open.every((ask) => ask.hint || ask.notice));
+  const skipped = (ask: Ask, item: string) => Boolean(skips[skipId(ask, item)]);
+  // nothing to ask is a step of its own too: Write report shows the report, so each button does one thing. Every item
+  // answered or skipped is done too
+  const handled = asks.every((ask, i) => ask.hint || ask.notice || rowsOf(ask).every((item, j) => skipped(ask, item) || answered(ask, i, j) || solved(ask, item)));
+  const done = count === 0 || handled || (open !== null && open.every((ask) => ask.hint || ask.notice || ask.items.every((item) => skipped(ask, item))));
 
   // A title that can't be one stops the writing, with the cursor in its box
   function write() {
-    const wrong = asks.flatMap((ask, i) => rowsOf(ask).map((_, j) => (problemOf(ask, answers[`${i}-${j}`]) ? `${i}-${j}` : ""))).find(Boolean);
+    const wrong = asks.flatMap((ask, i) => rowsOf(ask).map((item, j) => (!skipped(ask, item) && problemOf(ask, answers[`${i}-${j}`]) ? `${i}-${j}` : ""))).find(Boolean);
     if (wrong) {
       setShown(true);
       document.getElementById(`answer-${wrong}`)?.focus();
@@ -138,11 +155,11 @@ export function Questions({ asks, answers, onAnswer, open, disabled, writing, wa
           <div>
             <h2>{count === 0 ? "No questions" : count === 1 ? "1 question" : `${count} questions`}</h2>
             <p className="soft small">
-              {count === 0 ? "Your notes have everything the report needs. Click Write report to see it." : "Leave one empty to skip it. Changed your notes? Click Check notes again."}
+              {count === 0 ? "Your notes have everything the report needs. Click Write report to see it." : "Tick Skip for one you don't need. Changed your notes? Click Check notes again."}
             </p>
           </div>
         </div>
-        {done && <span className="tag ok"><Icon name="check" size={12} /> {count === 0 ? "Nothing missing" : "All answered"}</span>}
+        {done && <span className="tag ok"><Icon name="check" size={12} /> {count === 0 ? "Nothing missing" : "All done"}</span>}
       </div>
       {/* the part of the notes first, then the question about it; not a label, so a click on the words opens nothing.
           Many questions scroll inside the card, so Write report stays in reach */}
@@ -163,19 +180,26 @@ export function Questions({ asks, answers, onAnswer, open, disabled, writing, wa
         {asks.map((ask, i) =>
           ask.hint || ask.notice ? null : rowsOf(ask).map((item, j) => {
             const key = `${i}-${j}`;
-            const problem = problemOf(ask, answers[key]);
+            const off = skipped(ask, item);
+            const problem = off ? "" : problemOf(ask, answers[key]);
             return (
-              <div key={key} className="question">
+              <div key={key} className={`question ${off ? "skipped" : ""}`}>
                 {item && <span className="from">{item}</span>}
-                <span id={`ask-${key}`} className="ask">
-                  {ask.ask}
-                  {(answered(ask, i, j) || solved(ask, item)) && <span className="solved" aria-label="Answered"><Icon name="check" size={14} /></span>}
+                <span className="ask-row">
+                  <span id={`ask-${key}`} className="ask">
+                    {ask.ask}
+                    {!off && (answered(ask, i, j) || solved(ask, item)) && <span className="solved" aria-label="Answered"><Icon name="check" size={14} /></span>}
+                  </span>
+                  {/* not needed: handled without an answer, and not shown again as a point still open */}
+                  <label className="skip">
+                    <input type="checkbox" checked={off} disabled={disabled} onChange={(event) => onSkip(skipId(ask, item), event.target.checked)} /> Skip
+                  </label>
                 </span>
                 {CHOICES[ask.ask] ? (
-                  <Select labelledBy={`ask-${key}`} value={answers[key] ?? ""} onChange={(value) => onAnswer(key, value)} disabled={disabled}
-                    options={[{ value: "", label: "Skip" }, ...CHOICES[ask.ask].map((choice) => ({ value: choice, label: choice }))]} />
+                  <Select labelledBy={`ask-${key}`} value={off ? "" : answers[key] ?? ""} onChange={(value) => onAnswer(key, value)} disabled={disabled || off}
+                    options={[{ value: "", label: "Choose…" }, ...CHOICES[ask.ask].map((choice) => ({ value: choice, label: choice }))]} />
                 ) : (
-                  <input id={`answer-${key}`} aria-labelledby={`ask-${key}`} value={answers[key] ?? ""} disabled={disabled} placeholder={HINTS[ask.ask]}
+                  <input id={`answer-${key}`} aria-labelledby={`ask-${key}`} value={off ? "" : answers[key] ?? ""} disabled={disabled || off} placeholder={off ? "Skipped" : HINTS[ask.ask]}
                     aria-invalid={Boolean(problem && shown)} aria-describedby={problem && shown ? `problem-${key}` : undefined}
                     onChange={(event) => onAnswer(key, event.target.value)}
                     onKeyDown={(event) => event.key === "Enter" && event.preventDefault()} /* Enter would check the notes again */ />

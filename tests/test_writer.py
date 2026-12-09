@@ -623,6 +623,41 @@ def test_notes_with_days_arent_asked_where_a_task_goes():
     assert not asked(draft, "Is this a plan, or is it done already?")
 
 
+def test_one_line_joined_by_and_stays_one_task():
+    answer = {**ANSWER, "done": [{"task": "Practiced the project presentation", "status": "Done"}, {"task": "Updated three slides"}], "plans": [{"task": "Present the latest progress to the team"}]}
+    notes = "yesterday: practiced the project presentation and updated three slides\ntoday: present the latest progress to the team\nblocker: none"
+    draft = extract(notes, client=FakeClient(answer), day=date(2026, 11, 25))
+    assert [item.task for item in draft.done] == ["Practiced the project presentation and updated three slides"]
+    assert "Which issue is this for? Practiced the project presentation and updated three slides; Present the latest progress to the team" in draft.questions
+
+
+def test_tasks_with_their_own_issue_or_pr_stay_apart():
+    answer = {**ANSWER, "done": [{"task": "Fixed the login page", "issue": "95", "status": "Done"}, {"task": "Reviewed PR 12", "refs": [{"ref": "PR #12", "status": "Approved"}]}], "plans": []}
+    draft = extract("yesterday: fixed issue 95 login page and reviewed pr 12, approved\nno blockers", client=FakeClient(answer), day=date(2026, 11, 25))
+    assert len(draft.done) == 2
+
+
+def test_a_status_in_the_next_sentence_belongs_to_the_pr_before_it():
+    answer = {**ANSWER, "done": [{"task": "Opened PR 1008 for the booking date fix", "refs": [{"ref": "PR #1008", "status": "Merged"}]}], "plans": []}
+    notes = "Yesterday:\n- Opened PR 1008 for the booking date fix. It was reviewed and merged yesterday afternoon.\nno blockers"
+    draft = extract(notes, client=FakeClient(answer), day=date(2026, 11, 25))
+    assert draft.done[0].ref_statuses == {"PR #1008": "Merged"}
+    assert not asked(draft, "What is the status") and not asked(draft, "may be missing")
+    # the same with the number written again: only its status, which the report shows
+    draft = extract(notes.replace("It was", "PR-1008 was"), client=FakeClient(answer), day=date(2026, 11, 25))
+    assert draft.done[0].ref_statuses == {"PR #1008": "Merged"} and not asked(draft, "may be missing")
+
+
+def test_none_under_a_blockers_heading_means_no_blockers():
+    answer = {**ANSWER, "done": [{"task": "Tested the password reset flow locally"}], "plans": [{"task": "Deploy the updated results"}], "blockers": [], "no_blockers": True}
+    notes = "• :calendar: Yesterday\n◦ Tested the password reset flow locally\n• :dart: Today\n◦ Deploy the updated results\n• Blockers / Notes.\n◦ None."
+    draft = extract(notes, client=FakeClient(answer), day=date(2026, 11, 25))
+    assert draft.no_blockers and not asked(draft, "Do you have any blockers") and not asked(draft, "may be missing")
+    # "None" under another heading isn't about blockers
+    draft = extract(notes.replace("Blockers / Notes.\n◦ None.", "Notes:\n◦ None."), client=FakeClient(answer), day=date(2026, 11, 25))
+    assert not draft.no_blockers
+
+
 def test_a_blocker_is_never_hidden_by_none():
     draft = write(blockers=["Waiting for the reset form"])
     assert not draft.no_blockers and "- None" not in report(draft)

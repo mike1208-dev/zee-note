@@ -6,7 +6,7 @@ import { api, STOPPED, type Ask, type Checked, type Layout, type MySettings, typ
 import { copyReport } from "@/lib/copy";
 import { draftKey, loadDraft, removeDraft, saveDraft, today } from "@/lib/drafts";
 import { useSession } from "@/lib/session";
-import { BY_ITEM, Questions, answersAsNotes, answersTo, doneStatusesOf, titlesOf } from "@/components/Questions";
+import { BY_ITEM, Questions, answersAsNotes, answersTo, doneStatusesOf, skipId, titlesOf, withoutSkipped } from "@/components/Questions";
 import { RuleList } from "@/components/RuleList";
 import { Waiting, WaitingLine } from "@/components/Waiting";
 import { Icon } from "@/components/Icon";
@@ -29,7 +29,7 @@ type Field = "reviewer" | "day" | "done" | "plan" | "repo" | "greeting";
 const REPO = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/?$/; // as REPO in api/main.py
 
 // What a person was doing in each team, so switching teams or pages, or reloading the page, loses nothing (lib/drafts.ts)
-type Draft = { notes: string; asked: Written | null; answers: Record<string, string>; written: Written | null; checked: Checked | null; text: string; rendered: Rendered | null };
+type Draft = { notes: string; asked: Written | null; answers: Record<string, string>; skips?: Record<string, boolean>; written: Written | null; checked: Checked | null; text: string; rendered: Rendered | null };
 
 // The AI rules that look at the same thing as a question (as SAME_POINT in checker/points.py)
 const SAME_POINT: Record<string, string> = { status_or_result: "What is the status", concrete_tasks: "What exactly", terms_explained: "A reader who", real_blockers: "Do you have any blockers" };
@@ -73,6 +73,7 @@ export default function WritePage() {
   const [failed, setFailed] = useState<"" | "checking" | "writing">(""); // the step the error is from
   const [asked, setAsked] = useState<Written | null>(null); // the check of the notes, while its questions are open
   const [answers, setAnswers] = useState<Record<string, string>>({});
+  const [skips, setSkips] = useState<Record<string, boolean>>({}); // the question items skipped on purpose (skipId)
   const [draftOf, setDraftOf] = useState(""); // the team whose draft the page shows
   const [written, setWritten] = useState<Written | null>(null);
   const [checked, setChecked] = useState<Checked | null>(null);
@@ -115,6 +116,7 @@ export default function WritePage() {
     setNotes(saved?.notes ?? "");
     setAsked(saved?.asked ?? null);
     setAnswers(saved?.answers ?? {});
+    setSkips(saved?.skips ?? {});
     setWritten(saved?.written ?? null);
     setChecked(saved?.checked ?? null);
     setText(saved?.text ?? "");
@@ -132,9 +134,9 @@ export default function WritePage() {
   // Saved only once the team's own draft is shown, so one team's work is never kept as another's. An empty page keeps none
   useEffect(() => {
     if (!team || draftOf !== draftKey(me.email, team.id)) return;
-    if (notes || asked || written) saveDraft<Draft>(draftOf, { notes, asked, answers, written, checked, text, rendered });
+    if (notes || asked || written) saveDraft<Draft>(draftOf, { notes, asked, answers, skips, written, checked, text, rendered });
     else removeDraft(draftOf);
-  }, [team, me.email, draftOf, notes, asked, answers, written, checked, text, rendered]);
+  }, [team, me.email, draftOf, notes, asked, answers, skips, written, checked, text, rendered]);
 
   // The preview follows the edits, a moment after typing stops
   useEffect(() => {
@@ -260,15 +262,16 @@ export default function WritePage() {
 
   async function writeWithAnswers() {
     if (!settingsOk()) return;
-    const answered = answersAsNotes(asked!.asks, answers);
     const asks = asked!.asks;
+    const given = withoutSkipped(asks, answers, skips); // a skipped item's box is never sent
+    const answered = answersAsNotes(asks, given);
     const own = {
-      titles: titlesOf(asks, answers),
-      done_statuses: doneStatusesOf(asks, answers),
-      exact: answersTo(BY_ITEM.exact, asks, answers),
-      issues: answersTo(BY_ITEM.issues, asks, answers),
-      days: answersTo(BY_ITEM.days, asks, answers),
-      blockers: answersTo(BY_ITEM.blockers, asks, answers),
+      titles: titlesOf(asks, given),
+      done_statuses: doneStatusesOf(asks, given),
+      exact: answersTo(BY_ITEM.exact, asks, given),
+      issues: answersTo(BY_ITEM.issues, asks, given),
+      days: answersTo(BY_ITEM.days, asks, given),
+      blockers: answersTo(BY_ITEM.blockers, asks, given),
     };
     // no answers, and the same settings: the report Check notes wrote is the one, at once and without the AI
     if (!answered.length && Object.values(own).every((given) => !Object.keys(given).length) && askedWith.current === settingsNow()) {
@@ -351,6 +354,7 @@ export default function WritePage() {
     setNotes("");
     setAsked(null);
     setAnswers({});
+    setSkips({});
     setWritten(null);
     setChecked(null);
     setText("");
@@ -372,7 +376,9 @@ export default function WritePage() {
   // the points that aren't questions (the API gives each point its ask, in the same order), and the questions that came
   // up only with the written report, such as the status of a PR the AI found this time; without the questions, all
   const isNew = (ask: Ask) => !asked!.asks.some((old) => old.ask === ask.ask && ask.items.every((item) => old.items.includes(item)));
-  const openPoints = checked?.points.filter((_, i) => !asked || checked.asks[i]?.hint || (checked.asks[i] && !checked.asks[i].notice && isNew(checked.asks[i]))) ?? [];
+  // a question whose items were all skipped on purpose isn't a point still open
+  const allSkipped = (ask: Ask) => (ask.items.length ? ask.items : [""]).every((item) => skips[skipId(ask, item)]);
+  const openPoints = checked?.points.filter((_, i) => !asked || checked.asks[i]?.hint || (checked.asks[i] && !checked.asks[i].notice && !allSkipped(checked.asks[i]) && isNew(checked.asks[i]))) ?? [];
 
   return (
     <>
@@ -450,7 +456,8 @@ export default function WritePage() {
 
             {/* the notes stay editable: Check notes again asks again */}
             {asked && (
-              <Questions asks={asked.asks} answers={answers} onAnswer={(key, value) => setAnswers({ ...answers, [key]: value })} open={checked?.asks ?? null}
+              <Questions asks={asked.asks} answers={answers} onAnswer={(key, value) => setAnswers({ ...answers, [key]: value })}
+                skips={skips} onSkip={(id, on) => setSkips({ ...skips, [id]: on })} open={checked?.asks ?? null}
                 disabled={writing} writing={busy === "writing"} onWrite={writeWithAnswers} onStop={stop}
                 waiting={busy === "checking"} />
             )}

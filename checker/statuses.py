@@ -131,13 +131,23 @@ def _evidence(found) -> Evidence:
 DAY_WORDS = re.compile(r"(?i)^\W*(?:(?:yesterday|today|this (?:morning|afternoon|evening|week)|last week|(?:the )?weekend)\b|昨日|今日)")
 
 
+# The start of a sentence about the PR or issue just named, with no number of its own
+BACK = re.compile(r"(?i)\W*(?:it|this|that|they|the (?:pr|pull request|issue|ticket|fix|change)s?)\s+(?:was|is|were|are|has|have|got|had|been|now|also|then|finally|already)\b")
+
+
 def by_number(notes: str) -> dict[str, Evidence]:
     """
     The statuses the notes give to each PR or issue number.
     """
     result: dict[str, Evidence] = {}
+    last = ""  # the number the sentence before ends with
     for sentence in sentences(_fix_typos(notes)):
         all_mentions, active = mentions(sentence), []
+        # "Opened PR 1008. It was reviewed and merged": a sentence that points back gives its status to that number
+        if not all_mentions and last and BACK.match(sentence):
+            result[last].add(_evidence(_find(sentence)))
+            continue
+        last = all_mentions[-1].number if all_mentions else ""
         start, waiting = 0, []
         for clause in re.split(r"(,|、|\bbut\b|\s/\s)", sentence):
             numbers = [item for item in all_mentions if start <= item.position < start + len(clause)]
