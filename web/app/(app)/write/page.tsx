@@ -164,7 +164,7 @@ export default function WritePage() {
   const usesGreeting = layout?.greeting ?? true;
 
   function settingsOk(): boolean {
-    const hoursProblem = (value: string) => (value === "" || Number(value) < 0 || Number(value) > 24 ? "Enter hours from 0 to 24." : "");
+    const hoursProblem = (value: string) => (value === "" || Number(value) < 0 || Number(value) > 24 ? "Enter 0–24 hours." : "");
     const found: Partial<Record<Field, string>> = {
       reviewer: mine.reviewer.trim() ? "" : "Write who checks your report.",
       day: day ? "" : "Pick the date of the report.",
@@ -576,7 +576,7 @@ export default function WritePage() {
                 options={[{ value: "Yesterday", label: "Yesterday" }, { value: "Weekend", label: "Weekend" }]} />
             </div>
             {usesHours && (
-              <div className="cols2">
+              <div className="cols2 hours">
                 {(["done", "plan"] as const).map((name, i) => (
                   <label key={name}>
                     <span>{i === 0 ? firstSection : "Today"} (hours)</span>
