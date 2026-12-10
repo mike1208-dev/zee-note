@@ -498,7 +498,8 @@ def test_real_companies_stay_when_the_api_starts_again(database):
     db.setup(database)
     with db.connect(database) as conn:
         assert conn.execute("select count(*) as found from companies where name = 'Contoso'").fetchone()["found"] == 1
-        assert [row["version"] for row in conn.execute("select version from schema_migrations")] == [1]  # each migration once
+        files = sorted(int(file.name.split("_")[0]) for file in db.MIGRATIONS.glob("*.sql"))
+        assert [row["version"] for row in conn.execute("select version from schema_migrations order by version")] == files  # each migration once
 
 
 def test_a_name_taken_at_the_same_moment_is_the_same_message():
@@ -724,3 +725,36 @@ def test_failed_rules_are_hints_and_titles_reach_the_writer(client, monkeypatch)
     monkeypatch.setattr(main, "points_to_check", lambda questions, results, edited: ["2 rules not checked. Turn on AI checks.", "Has Yesterday: add it"])
     asks = client.post("/api/reports/check", headers=mike, json={"team_id": cova, "text": "- **Today**", "check_ai": False}).json()["asks"]
     assert [(ask["hint"], ask["skipped"]) for ask in asks] == [(True, True), (True, False)]
+
+
+def test_a_manager_connects_the_team_to_github(client, monkeypatch):
+    illia, mike = sign_in(client, "illia"), sign_in(client, "mike")
+    cova = team_id(client, illia, "Cova Team")
+    assert client.get(f"/api/teams/{cova}/github", headers=mike).json() == {"available": False, "install_url": "", "connected": False, "repos": None}
+    body = {"code": "abc", "installation_id": 7}
+    assert client.post(f"/api/teams/{cova}/github", headers=illia, json=body).status_code == 503  # GitHub isn't set up
+    monkeypatch.setattr(main.github, "configured", lambda: True)
+    monkeypatch.setattr(main.github, "repos", lambda installation: ["acme/app"])
+    monkeypatch.setattr(main.github, "user_can_see", lambda code, installation: installation == 7)
+    assert client.post(f"/api/teams/{cova}/github", headers=mike, json=body).status_code == 403  # members don't
+    assert client.post(f"/api/teams/{cova}/github", headers=illia, json={**body, "installation_id": 8}).status_code == 403  # not theirs
+    assert client.post(f"/api/teams/{cova}/github", headers=illia, json=body).json()["repos"] == ["acme/app"]
+    assert client.get(f"/api/teams/{cova}/github", headers=mike).json()["connected"]
+    assert client.get(f"/api/teams/{cova}/github", headers=sign_in(client, "paul")).status_code == 404  # another company's team
+    assert client.delete(f"/api/teams/{cova}/github", headers=illia).json()["connected"] is False
+
+
+def test_writing_looks_up_the_notes_numbers_on_github(client, no_ai, monkeypatch):
+    mike = sign_in(client, "mike")
+    cova = team_id(client, mike, "Cova Team")
+    asked_for = []
+    monkeypatch.setattr(main.github, "configured", lambda: True)
+    monkeypatch.setattr(main.github, "lookup", lambda installation, repo, numbers: asked_for.append((installation, repo, numbers)) or {})
+    body = {"team_id": cova, "notes": "pr 102 merged, issue 95 done, 8 hours", "day": DAY, "check_ai": False, "repo": "https://github.com/acme/app"}
+    assert client.post("/api/reports/write", headers=mike, json=body).json()["github"] is False  # not connected: not asked
+    with db.connect(client.app.state.database_url) as conn:
+        conn.execute("update teams set github_installation = 7 where id = %s", (cova,))
+    assert client.post("/api/reports/write", headers=mike, json={**body, "titles": {"issue-96": "Fix it"}}).json()["github"] is True
+    assert asked_for == [(7, "acme/app", ["102", "95", "96"])]  # the numbers, not the hours
+    client.post("/api/reports/write", headers=mike, json={**body, "repo": ""})
+    assert len(asked_for) == 1  # no repo, nothing to look up

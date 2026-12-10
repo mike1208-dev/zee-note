@@ -1,0 +1,150 @@
+"""
+ZeeNote's GitHub App: it reads a team's PRs and issues, so the writer knows their titles and states without asking.
+
+The App is registered once on GitHub (DEPLOY.md), with read-only access to Metadata, Issues and Pull requests. A team's
+manager installs it on their account or organization; ZeeNote keeps only the installation's ID. For each call, the API
+signs a short JWT with the App's private key and trades it for an installation token that lasts an hour. No person's
+token is ever kept.
+
+Everything here fails quietly to None: without GitHub, the writer checks the notes as it always did.
+"""
+
+import base64
+import json
+import os
+import re
+import time
+
+import httpx
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding
+
+from checker.github import Facts, from_graphql
+
+API = "https://api.github.com"
+TIMEOUT = 8  # seconds: a slow GitHub mustn't hold the report up for long
+MOST_NUMBERS = 30  # looked up at once: more than any daily report has
+
+
+def settings() -> dict[str, str]:
+    # "\n" written as two characters, as a .env file or Render's dashboard keeps a PEM key on one line
+    key = os.getenv("GITHUB_APP_PRIVATE_KEY", "").replace("\\n", "\n").strip()
+    return {
+        "id": os.getenv("GITHUB_APP_ID", "").strip(),
+        "slug": os.getenv("GITHUB_APP_SLUG", "").strip(),
+        "client_id": os.getenv("GITHUB_APP_CLIENT_ID", "").strip(),
+        "client_secret": os.getenv("GITHUB_APP_CLIENT_SECRET", "").strip(),
+        "key": key,
+    }
+
+
+def configured() -> bool:
+    return all(settings().values())
+
+
+def install_url() -> str:
+    return f"https://github.com/apps/{settings()['slug']}/installations/new" if configured() else ""
+
+
+def _b64(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def app_jwt(now: float | None = None) -> str:
+    """
+    The App's own token, signed with its private key (RS256), as GitHub asks: at most 10 minutes long, and dated a
+    minute back in case the clocks differ.
+    """
+    now = int(time.time() if now is None else now)
+    header = _b64(json.dumps({"alg": "RS256", "typ": "JWT"}).encode())
+    payload = _b64(json.dumps({"iat": now - 60, "exp": now + 540, "iss": settings()["id"]}).encode())
+    key = serialization.load_pem_private_key(settings()["key"].encode(), password=None)
+    signature = key.sign(f"{header}.{payload}".encode(), padding.PKCS1v15(), hashes.SHA256())
+    return f"{header}.{payload}.{_b64(signature)}"
+
+
+_tokens: dict[int, tuple[str, float]] = {}  # installation -> (token, when it stops working), kept in memory
+
+
+def _client() -> httpx.Client:
+    return httpx.Client(base_url=API, timeout=TIMEOUT, headers={"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"})
+
+
+def installation_token(installation: int) -> str:
+    token, until = _tokens.get(installation, ("", 0))
+    if token and until - time.time() > 300:  # five minutes to spare, so it never ends in the middle of a report
+        return token
+    with _client() as http:
+        reply = http.post(f"/app/installations/{installation}/access_tokens", headers={"Authorization": f"Bearer {app_jwt()}"})
+    reply.raise_for_status()
+    token = reply.json()["token"]
+    _tokens[installation] = (token, time.time() + 3600)
+    return token
+
+
+def repos(installation: int) -> list[str] | None:
+    """
+    The repos the installation may read, such as ["acme/app"], or None when GitHub doesn't answer.
+    """
+    try:
+        with _client() as http:
+            reply = http.get("/installation/repositories", params={"per_page": 100}, headers={"Authorization": f"Bearer {installation_token(installation)}"})
+        reply.raise_for_status()
+        return sorted(repo["full_name"] for repo in reply.json().get("repositories", []))
+    except (httpx.HTTPError, KeyError, ValueError):
+        return None
+
+
+def user_can_see(code: str, installation: int) -> bool:
+    """
+    Whether the person who just installed the App on GitHub can see this installation. GitHub sends the code with them
+    after the install; it's traded for their token, used once and never kept. So no one can connect a team to an
+    installation that isn't theirs by sending its number.
+    """
+    try:
+        with _client() as http:
+            reply = http.post(
+                "https://github.com/login/oauth/access_token",
+                data={"client_id": settings()["client_id"], "client_secret": settings()["client_secret"], "code": code},
+                headers={"Accept": "application/json"},
+            )
+            reply.raise_for_status()
+            token = reply.json().get("access_token")
+            if not token:
+                return False
+            seen = http.get("/user/installations", params={"per_page": 100}, headers={"Authorization": f"Bearer {token}"})
+        seen.raise_for_status()
+        return any(item.get("id") == installation for item in seen.json().get("installations", []))
+    except (httpx.HTTPError, ValueError):
+        return False
+
+
+NUMBER = re.compile(r"^\d{1,7}$")
+
+
+def lookup(installation: int, repo: str, numbers: list[str]) -> Facts | None:
+    """
+    What GitHub has for each number in the repo ("acme/app"), with one request: a PR or an issue, or None when the repo
+    has no such number. None in all when the repo can't be read or GitHub doesn't answer.
+    """
+    numbers = list(dict.fromkeys(number for number in numbers if NUMBER.match(number)))[:MOST_NUMBERS]
+    owner, _, name = repo.partition("/")
+    if not numbers or not owner or not name:
+        return None
+    fields = (
+        "__typename ... on Issue { title state stateReason }"
+        " ... on PullRequest { title state merged isDraft reviewDecision closingIssuesReferences(first: 5) { nodes { number } } }"
+    )
+    query = "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { " + " ".join(
+        f"n{number}: issueOrPullRequest(number: {number}) {{ {fields} }}" for number in numbers
+    ) + " } }"
+    try:
+        with _client() as http:
+            reply = http.post("/graphql", json={"query": query, "variables": {"owner": owner, "name": name}}, headers={"Authorization": f"Bearer {installation_token(installation)}"})
+        reply.raise_for_status()
+        found = (reply.json().get("data") or {}).get("repository")
+    except (httpx.HTTPError, KeyError, ValueError):
+        return None
+    if found is None:  # a repo the App can't read, or that doesn't exist
+        return None
+    return {number: from_graphql(found.get(f"n{number}")) for number in numbers}

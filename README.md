@@ -143,6 +143,7 @@ The team's ZeeNote runs on Supabase (database), Render (API) and Cloudflare (web
 | `api/db.py`, `api/migrations/` | The Postgres connection, the tables (numbered SQL files) and the sample companies |
 | `checker/writer.py` | Asks the AI for the fields, checks them against the notes, asks about gaps, and writes the report |
 | `checker/statuses.py` | Finds which statuses and PR or issue numbers the notes support |
+| `api/github.py`, `checker/github.py` | The GitHub App: reads the titles and states of the PRs and issues in the notes (DEPLOY.md, step 5) |
 | `checker/markup.py` | The report's Markdown as HTML (preview) and in Slack's format (copy) |
 | `checker/report.py`, `basic_checks.py`, `llm_checks.py`, `validation.py` | Runs the rules, by code and by AI, and checks rules before they're saved |
 | `checker/points.py` | The questions and failed rules a person still has to look at, each once |

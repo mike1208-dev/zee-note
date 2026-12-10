@@ -25,6 +25,20 @@ browser ──► Cloudflare Pages (web/out: the pages)
    `https://zeenote.pages.dev,https://*.zeenote.pages.dev` (the second for the previews), and save. Then sign in on the
    Pages address.
 
+5. **GitHub App (optional):** with it, Write report takes the titles and states of PRs and issues from GitHub, so it
+   asks fewer questions. On GitHub → **Settings → Developer settings → GitHub Apps → New GitHub App**:
+   - Homepage URL: the Pages address. **Callback URL:** `https://<pages address>/github` (and `http://localhost:3000/github`
+     to try it on this computer). Tick **Request user authorization (OAuth) during installation**.
+   - Webhook: untick **Active**. ZeeNote asks GitHub when it writes a report; it needs no events.
+   - Repository permissions, all **Read-only**: **Metadata**, **Issues**, **Pull requests**. Nothing else.
+   - Where it can be installed: **Any account**, so other organizations can install it.
+   - After creating it: note the **App ID**, the **Client ID** and the app's short name in its public link
+     (`github.com/apps/<slug>`); **Generate a new client secret** and **Generate a private key** (a `.pem` file).
+   - On Render, set `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`, and
+     `GITHUB_APP_PRIVATE_KEY`: the `.pem` file's text, with its line breaks as `\n`. Never commit the key.
+   - A team's manager then clicks **Connect GitHub** on **Template and rules**, installs the app on their account or
+     organization, chooses the repos, and comes back. Each person's **GitHub repo link** on Write report must be one of them.
+
 ## Try it on this computer
 
 The same plain files as Cloudflare gets: `npm run build` in `web` makes `web/out/`. Open them with any static server,
@@ -47,3 +61,5 @@ says otherwise).
   changing it, deploy the web app again.
 - A report's page is `/reports/view?id=42`: plain files have no page made in advance for each report.
 - Supabase's free plan pauses a project after about a week without use; resume it in its dashboard.
+- GitHub: only titles, states, review results and closing issues are read, and only for the numbers in the notes. They're
+  used by code, never sent to the AI service. If GitHub doesn't answer within 8 seconds, the report is written without it.

@@ -27,7 +27,8 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 load_dotenv()  # GROQ_API_KEY and DATABASE_URL from .env, before the checker and api/db.py read them
 
-from api import db  # noqa: E402
+from api import db, github  # noqa: E402
+from checker import statuses  # noqa: E402
 from checker.markup import to_html, to_slack  # noqa: E402
 from checker.points import points_to_check, split_point, vague_asks  # noqa: E402
 from checker.report import count, run_checks  # noqa: E402
@@ -146,6 +147,11 @@ class WriteIn(In):
     @classmethod
     def on_one_line(cls, value: str) -> str:
         return one_line(value)
+
+
+class GitHubIn(In):
+    code: str = Field(min_length=1, max_length=100)  # GitHub's one-time code after the install, to see whose it is
+    installation_id: int = Field(gt=0)
 
 
 class CheckIn(In):
@@ -590,14 +596,22 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
         with app.state.pool.connection() as conn:
             in_team(conn, user, body.team_id)
             data = template(conn, body.team_id)
+            installation = conn.execute("select github_installation from teams where id = %s", (body.team_id,)).fetchone()["github_installation"]
         repo, reviewer = body.repo.strip().rstrip("/"), body.reviewer.strip().lstrip("@")
         if repo and not REPO.fullmatch(repo):
             raise HTTPException(422, "Write a repo link such as https://github.com/acme/app, or leave it empty.")
         mine = {"reviewer": reviewer, "first_section": body.first_section, "done_hours": body.done_hours, "plan_hours": body.plan_hours, "repo": repo, "greeting": body.greeting}
         settings = Settings(body.day, reviewer, body.first_section, body.done_hours, body.plan_hours, repo, body.greeting or GREETING)
         notes = "\n".join([body.notes.rstrip(), *[answer.strip() for answer in body.answers if answer.strip()]])
+        # the PRs and issues of the notes and answers, from the team's GitHub, while no connection is held
+        facts = None
+        if installation and repo and github.configured():
+            text = "\n".join([notes, *body.titles, *body.done_statuses, *body.issues, *body.issues.values()])
+            facts = github.lookup(installation, repo.removeprefix("https://github.com/"), [match["number"] for match in statuses.NUMBER.finditer(text)])
         try:
-            draft = extract(notes, day=body.day, first_section=body.first_section, titles=body.titles, done_statuses=body.done_statuses, exact=body.exact, issues=body.issues, days=body.days, blockers=body.blockers)
+            draft = extract(
+                notes, day=body.day, first_section=body.first_section, titles=body.titles, done_statuses=body.done_statuses, exact=body.exact, issues=body.issues, days=body.days, blockers=body.blockers, github=facts
+            )
         except WriterError as e:
             raise HTTPException(422, str(e)) from e
         text = render(draft, settings, Layout(**data["layout"]))
@@ -605,7 +619,7 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
         known = [term for rule in data["rules"] if rule.get("enabled", True) for term in rule.get("known_terms") or []]
         if terms := unknown_terms(draft, known):
             questions.append("A reader who isn't technical may not know: " + ", ".join(terms))
-        result = {"notes": draft.notes or notes, "day": body.day.isoformat(), "text": text, "questions": questions, **checked(text, data, questions, body.check_ai, edited=False, tasks=[item.task for item in [*draft.done, *draft.plans] if item.task])}
+        result = {"notes": draft.notes or notes, "day": body.day.isoformat(), "text": text, "questions": questions, "github": facts is not None, **checked(text, data, questions, body.check_ai, edited=False, tasks=[item.task for item in [*draft.done, *draft.plans] if item.task])}
         with app.state.pool.connection() as conn:
             conn.execute(
                 "insert into settings (email, team_id, data) values (%s, %s, %s) on conflict (email, team_id) do update set data = excluded.data",
@@ -781,6 +795,40 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
         if problems:
             raise HTTPException(422, " ".join(problems))
         return save_template(conn, user, team_id, data)
+
+    # GitHub: a team's managers and the owner connect the team to the GitHub App's installation on their account or
+    # organization. The calls to GitHub are made with no connection held, as with the AI
+    def github_of(user, team_id: int, edit: bool = False) -> int | None:
+        with app.state.pool.connection() as conn:
+            role = team_role(conn, user, team_id)
+            if not role or (edit and role not in ("Owner", "Manager")):
+                raise HTTPException(403, "Only the team's managers and the owner can connect GitHub." if role else "You aren't in this team.")
+            return conn.execute("select github_installation from teams where id = %s", (team_id,)).fetchone()["github_installation"]
+
+    def github_state(installation: int | None) -> dict:
+        return {"available": github.configured(), "install_url": github.install_url(), "connected": bool(installation), "repos": github.repos(installation) if installation and github.configured() else None}
+
+    @app.get("/api/teams/{team_id}/github")
+    def team_github(team_id: int, user=Depends(signed_in_briefly)):
+        return github_state(github_of(user, team_id))
+
+    @app.post("/api/teams/{team_id}/github")
+    def connect_github(team_id: int, body: GitHubIn, user=Depends(signed_in_briefly)):
+        github_of(user, team_id, edit=True)
+        if not github.configured():
+            raise HTTPException(503, "GitHub isn't set up for ZeeNote yet. Ask the person who runs ZeeNote.")
+        if not github.user_can_see(body.code, body.installation_id):
+            raise HTTPException(403, "GitHub says this installation isn't yours. Install the app again from this page.")
+        with app.state.pool.connection() as conn:
+            conn.execute("update teams set github_installation = %s where id = %s", (body.installation_id, team_id))
+        return github_state(body.installation_id)
+
+    @app.delete("/api/teams/{team_id}/github")
+    def disconnect_github(team_id: int, user=Depends(signed_in_briefly)):
+        github_of(user, team_id, edit=True)
+        with app.state.pool.connection() as conn:
+            conn.execute("update teams set github_installation = null where id = %s", (team_id,))
+        return github_state(None)
 
     @app.post("/api/teams/{team_id}/template/reset")
     def reset_template(team_id: int, user=Depends(signed_in), conn: psycopg.Connection = Database):

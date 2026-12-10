@@ -9,6 +9,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 
 from checker import basic_checks, llm_checks, local_model, statuses
+from checker.github import Facts
 from checker.result import PASS
 from checker.styles import Style
 
@@ -285,6 +286,7 @@ def extract(
     issues: dict[str, str] | None = None,
     days: dict[str, str] | None = None,
     blockers: dict[str, str] | None = None,
+    github: Facts | None = None,
 ) -> Draft:
     """
     Sorts the notes into fields with the AI, then checks every field against the notes. model: llm_checks.app_model() by default.
@@ -294,6 +296,7 @@ def extract(
     notes, the AI could make the answer a note of its own.
     exact and issues: the answers to "What exactly was done" and "Which issue is this (PR) for?", by their item, the same way.
     days and blockers: the answers to "Is this a plan, or is it done already?" and "Is this a blocker?", the same way.
+    github: what GitHub says about the numbers in the notes (checker/github.py), or None without it. Used by code only.
     """
     model = model or llm_checks.app_model()
     if not notes.strip():
@@ -335,12 +338,20 @@ def extract(
         **{name: _text(data.get(name)) for name in ("reviewer", "report_date")},
         notes=notes,
     )
-    return check_facts(draft, notes, day or date.today(), first_section, titles, done_statuses, exact, issues, days, blockers)
+    return check_facts(draft, notes, day or date.today(), first_section, titles, done_statuses, exact, issues, days, blockers, github)
 
 
 def _numbers(text: str) -> set[str]:
     text = text.lower()
     return set(re.findall(r"\d+", text)) | {NUMBER_WORDS[word] for word in re.findall(r"[a-z]+", text) if word in NUMBER_WORDS}
+
+
+def _ref_number(ref: str) -> str:
+    """
+    The number of a PR or issue: "PR #102" -> "102", "https://github.com/acme/app/pull/102" -> "102", or "".
+    """
+    numbers = re.findall(r"/(?:pull|issues)/(\d+)", ref) if "://" in ref else re.findall(r"\d+", ref)
+    return numbers[0] if numbers else ""
 
 
 JAPANESE = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")
@@ -580,12 +591,16 @@ def check_facts(
     issues: dict[str, str] | None = None,
     days: dict[str, str] | None = None,
     blockers: dict[str, str] | None = None,
+    github: Facts | None = None,
 ) -> Draft:
     """
     Removes what the notes don't support, and adds a question for what is missing or doubtful.
     titles: the answers to "What is the title of", by its item, for the tasks that have none.
     done_statuses: the answers to "What is the status (Done or In progress)?", by its item: the task, or "issue-96".
+    github: what GitHub says about the numbers in the notes. It fills in what the notes leave out (a title, a PR's status,
+    the issue a PR closes), so those aren't asked; what the notes say stays. A number GitHub doesn't have is asked about.
     """
+    github = github or {}
     ask, low = draft.questions, notes.lower()
     tasks = [*draft.done, *draft.plans]
     for name in ("blockers", "others"):
@@ -711,14 +726,8 @@ def check_facts(
             item.task = text[:1].upper() + text[1:]
         else:
             lost.append(f"{key} ({text})")
-    for key, answer in (issues or {}).items():
-        number = next(iter(re.findall(r"\d+", answer)), "")
-        if not number:
-            continue
-        worded += f"\nIssue of {key}: issue-{number}"
-        if not (item := task_of(key)):
-            lost.append(f"{key} (issue-{number})")
-            continue
+    def give_issue(item: Task, number: str) -> None:
+        nonlocal tasks
         about_pr = item.refs and (not item.task or PR_ONLY.fullmatch(item.task.strip(" .")))  # such as "Merged PR 140"
         if about_pr and (owner := next((other for other in tasks if other.issue == number and other is not item), None)):
             for ref in item.refs:  # a PR goes under its issue, with its status, and isn't a task of its own
@@ -732,7 +741,22 @@ def check_facts(
         else:
             item.issue = number
             if about_pr:
-                item.task = own_title(number, notes)  # or none, so its title is asked for
+                item.task = own_title(number, notes)  # or none, so its title is asked for, or comes from GitHub
+
+    for key, answer in (issues or {}).items():
+        number = next(iter(re.findall(r"\d+", answer)), "")
+        if not number:
+            continue
+        worded += f"\nIssue of {key}: issue-{number}"
+        if not (item := task_of(key)):
+            lost.append(f"{key} (issue-{number})")
+            continue
+        give_issue(item, number)
+    # A PR that closes one issue on GitHub belongs to that issue: "Which issue is this PR for?" isn't asked
+    for item in [item for item in tasks if not item.issue and item.refs]:
+        closes = {number for ref in item.refs if (found := github.get(_ref_number(ref))) and found.kind == "pr" for number in found.closes}
+        if len(closes) == 1:
+            give_issue(item, closes.pop())
     # Done already or a plan for today, and whether a line is a blocker: said by the person, so they're never asked again
     placed: set[int] = set()
     said_done: set[int] = set()
@@ -789,6 +813,13 @@ def check_facts(
         worded += f"\nTitle of {key}: {title}"
     if worded != notes:
         draft.notes = worded  # the saved notes keep the titles
+    # still no title: GitHub's, the issue's first, then its PR's. Not kept with the notes, as the person didn't write it
+    for item in [item for item in tasks if not item.task]:
+        found = [github.get(number) for number in [item.issue, *map(_ref_number, item.refs)] if number]
+        title = next((one.title for one in found if one and one.title), "")
+        if (tagged := re.fullmatch(r"\[(\w+)\]\s*(.+)", title)) and item.label.lower() in ("", tagged[1].lower()):
+            item.label, title = item.label or tagged[1].upper(), tagged[2]  # "[FEAT] Read PR details": the label once, not twice
+        item.task = title
     ask += _list_question("What is the title of:", [f"issue-{item.issue}" if item.issue else item.refs[0] for item in tasks if not item.task])
     vague = [item.task for item in tasks if item.task and not item.issue and (VAGUE.search(item.task) or len(item.task.split()) <= 2 and not item.refs)]
     ask += _list_question("What exactly was done, or will be done?", vague)
@@ -859,6 +890,10 @@ def check_facts(
                 conflicts.append(f"issue-{item.issue}" if item.issue else ref or item.task)
             if found != "ok":
                 status = ""
+            # what the notes leave out, GitHub says: a PR's state, or an issue closed as done. What the notes say stays
+            on_github = github.get((numbers[0] if numbers else "") if ref else item.issue)
+            if not status and found != "conflict" and on_github and (on_github.kind == "pr" if ref else on_github.kind == "issue" and on_github.status == "Done"):
+                status = on_github.status
             if ref:
                 given[ref] = status
             else:
@@ -871,6 +906,8 @@ def check_facts(
     ask += _list_question("Your notes say both that this is finished and that it isn't. Which is right?", list(dict.fromkeys(conflicts)))
     ask += _list_question("What is the status (Done or In progress)?", unclear)
     ask += _list_question("What is the status of the PR (for example Merged or In review)?", unclear_prs)
+    # a number the repo doesn't have is likely a typo, such as PR 1170 for 1107
+    ask += _list_question("This number isn't in the repo on GitHub. Is it right?", [f"#{number}" for number, found in sorted(github.items(), key=lambda pair: int(pair[0])) if found is None])
 
     # The same numbers for two tasks with different statuses or projects are in two repos
     for number, kind in {(item.issue, "issue") for item in draft.done if item.issue}:

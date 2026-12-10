@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, type Layout, type Rule, type SavedTemplate, type Template } from "@/lib/api";
 import { useSession } from "@/lib/session";
+import { GitHubCard } from "@/components/GitHubCard";
 import { Icon } from "@/components/Icon";
 import { PageHead } from "@/components/Shell";
 import { Spinner } from "@/components/Spinner";
@@ -262,6 +263,8 @@ export default function TemplatesPage() {
             </section>
           </fieldset>
         )}
+        {/* saved on its own, not with the template */}
+        {saved && <div style={{ marginTop: 16 }}><GitHubCard teamId={team.id} canEdit={canEdit} /></div>}
       </main>
       <ToastMessage toast={toast} onClose={() => setToast(null)} />
     </>

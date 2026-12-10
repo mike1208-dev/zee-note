@@ -1,0 +1,135 @@
+import base64
+import json
+from datetime import date
+
+import httpx
+import pytest
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
+
+from api import github
+from checker.github import Found, from_graphql
+from checker.writer import extract
+from tests.test_writer import ANSWER, FakeClient, asked
+
+
+def write(notes, answer, facts, **answers):
+    return extract(notes, client=FakeClient({**ANSWER, **answer}), day=date(2026, 11, 25), github=facts, **answers)
+
+
+def test_github_gives_a_prs_title_issue_and_status_so_none_is_asked():
+    answer = {"done": [{"task": "", "refs": [{"ref": "PR #140", "status": ""}]}], "plans": [{"task": "Write the tests"}]}
+    notes = "yesterday: pr 140\ntoday: write the tests\nno blockers"
+    without = write(notes, answer, None)
+    assert asked(without, "What is the title of") and asked(without, "Which issue is this PR for?")
+    facts = {"140": Found("pr", "[FIX] Keep the date after a page change", "Merged", ["131"])}
+    draft = write(notes, answer, facts)
+    item = draft.done[0]
+    assert (item.issue, item.label, item.task, item.ref_statuses) == ("131", "FIX", "Keep the date after a page change", {"PR #140": "Merged"})
+    assert not asked(draft, "What is the title of") and not asked(draft, "Which issue is this PR for?") and not asked(draft, "What is the status of the PR")
+    assert "Keep the date" not in draft.notes  # GitHub's words aren't kept as if the person wrote them
+
+
+def test_the_notes_status_stays_and_github_only_fills_a_missing_one():
+    answer = {"done": [{"task": "Fixed the booking date", "issue": "95", "refs": [{"ref": "PR #102", "status": "In review"}]}], "plans": [{"task": "Write the tests"}]}
+    notes = "yesterday: issue 95 fixed the booking date, pr 102 in review\ntoday: write the tests\nno blockers"
+    draft = write(notes, answer, {"95": Found("issue", "Booking date", "Open"), "102": Found("pr", "Booking date", "Merged", ["95"])})
+    assert draft.done[0].ref_statuses == {"PR #102": "In review"}  # yesterday it was in review, as the notes say
+
+
+def test_an_issue_closed_on_github_is_done():
+    answer = {"done": [{"task": "Fixed the booking date", "issue": "95", "status": ""}], "plans": [{"task": "Write the tests"}]}
+    notes = "yesterday: issue 95 fixed the booking date\ntoday: write the tests\nno blockers"
+    assert asked(write(notes, answer, None), "What is the status (Done or In progress)?")
+    draft = write(notes, answer, {"95": Found("issue", "Booking date", "Done")})
+    assert draft.done[0].status == "Done" and not asked(draft, "What is the status (Done or In progress)?")
+    draft = write(notes, answer, {"95": Found("issue", "Booking date", "Open")})
+    assert asked(draft, "What is the status (Done or In progress)?")  # an open issue says nothing about yesterday's work
+
+
+def test_a_number_the_repo_doesnt_have_is_asked_about():
+    answer = {"done": [{"task": "Reviewed the login change", "refs": [{"ref": "PR #1170", "status": "Approved"}]}], "plans": [{"task": "Write the tests"}]}
+    notes = "yesterday: reviewed the login change, pr 1170 approved\ntoday: write the tests\nno blockers"
+    draft = write(notes, answer, {"1170": None})
+    assert "This number isn't in the repo on GitHub. Is it right? #1170" in draft.questions
+
+
+@pytest.mark.parametrize(
+    "node, kind, status",
+    [
+        ({"__typename": "PullRequest", "title": "A", "state": "MERGED", "merged": True}, "pr", "Merged"),
+        ({"__typename": "PullRequest", "title": "A", "state": "OPEN", "isDraft": True}, "pr", "Draft"),
+        ({"__typename": "PullRequest", "title": "A", "state": "OPEN", "reviewDecision": "APPROVED"}, "pr", "Approved"),
+        ({"__typename": "PullRequest", "title": "A", "state": "OPEN", "reviewDecision": "CHANGES_REQUESTED"}, "pr", "Changes requested"),
+        ({"__typename": "PullRequest", "title": "A", "state": "OPEN", "reviewDecision": None}, "pr", "In review"),
+        ({"__typename": "PullRequest", "title": "A", "state": "CLOSED"}, "pr", "Closed"),
+        ({"__typename": "Issue", "title": "A", "state": "CLOSED", "stateReason": "COMPLETED"}, "issue", "Done"),
+        ({"__typename": "Issue", "title": "A", "state": "CLOSED", "stateReason": "NOT_PLANNED"}, "issue", "Closed"),
+        ({"__typename": "Issue", "title": "A", "state": "OPEN"}, "issue", "Open"),
+    ],
+)
+def test_github_states_in_a_reports_words(node, kind, status):
+    found = from_graphql(node)
+    assert (found.kind, found.status) == (kind, status)
+    assert from_graphql(None) is None
+
+
+@pytest.fixture
+def app_key(monkeypatch):
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()).decode()
+    for name, value in {"GITHUB_APP_ID": "123", "GITHUB_APP_SLUG": "zeenote", "GITHUB_APP_CLIENT_ID": "id", "GITHUB_APP_CLIENT_SECRET": "secret"}.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("GITHUB_APP_PRIVATE_KEY", pem.replace("\n", "\\n"))  # on one line, as in .env
+    monkeypatch.setattr(github, "_tokens", {})
+    return key
+
+
+def test_the_apps_token_is_signed_with_its_key(app_key):
+    assert github.configured() and github.install_url() == "https://github.com/apps/zeenote/installations/new"
+    header, payload, signature = github.app_jwt(now=1_000_000).split(".")
+    app_key.public_key().verify(base64.urlsafe_b64decode(signature + "=="), f"{header}.{payload}".encode(), padding.PKCS1v15(), hashes.SHA256())
+    claims = json.loads(base64.urlsafe_b64decode(payload + "=="))
+    assert claims == {"iat": 999_940, "exp": 1_000_540, "iss": "123"}  # at most 10 minutes, as GitHub asks
+
+
+def fake_github(monkeypatch, answer):
+    sent = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        if request.url.path.endswith("/access_tokens"):
+            return httpx.Response(201, json={"token": "installation-token"})
+        return answer(request)
+
+    monkeypatch.setattr(github, "_client", lambda: httpx.Client(base_url=github.API, transport=httpx.MockTransport(handle)))
+    return sent
+
+
+def test_one_request_looks_up_every_number(app_key, monkeypatch):
+    repository = {"n140": {"__typename": "PullRequest", "title": "Keep the date", "state": "MERGED", "merged": True, "closingIssuesReferences": {"nodes": [{"number": 131}]}}, "n9": None}
+    sent = fake_github(monkeypatch, lambda request: httpx.Response(200, json={"data": {"repository": repository}}))
+    facts = github.lookup(7, "acme/app", ["140", "9", "140", "x"])
+    assert facts == {"140": Found("pr", "Keep the date", "Merged", ["131"]), "9": None}
+    query = json.loads(sent[-1].content)
+    assert query["variables"] == {"owner": "acme", "name": "app"} and "n140:" in query["query"] and "n9:" in query["query"]
+    assert sent[-1].headers["Authorization"] == "Bearer installation-token"
+    github.lookup(7, "acme/app", ["140"])
+    assert sum(request.url.path.endswith("/access_tokens") for request in sent) == 1  # the token is used again while it lasts
+
+
+@pytest.mark.parametrize("answer", [lambda request: httpx.Response(200, json={"data": {"repository": None}}), lambda request: httpx.Response(502)])
+def test_a_repo_github_wont_show_or_a_failure_means_no_facts(app_key, monkeypatch, answer):
+    fake_github(monkeypatch, answer)
+    assert github.lookup(7, "acme/app", ["140"]) is None
+    assert github.lookup(7, "acme/app", []) is None
+
+
+def test_only_someone_who_can_see_the_installation_connects_it(app_key, monkeypatch):
+    def answer(request):
+        if request.url.path == "/login/oauth/access_token":
+            return httpx.Response(200, json={"access_token": "user-token"})
+        return httpx.Response(200, json={"installations": [{"id": 7}]})
+
+    fake_github(monkeypatch, answer)
+    assert github.user_can_see("code", 7) and not github.user_can_see("code", 8)
