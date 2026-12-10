@@ -150,8 +150,8 @@ class WriteIn(In):
 
 
 class GitHubIn(In):
-    code: str = Field(min_length=1, max_length=100)  # GitHub's one-time code after the install, to see whose it is
-    installation_id: int = Field(gt=0)
+    code: str = Field(min_length=1, max_length=100)  # GitHub's one-time code after the install or sign-in, to see whose it is
+    installation_id: int | None = Field(default=None, gt=0)  # none after a sign-in: the person's one installation is used
 
 
 class CheckIn(In):
@@ -806,7 +806,7 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
             return conn.execute("select github_installation from teams where id = %s", (team_id,)).fetchone()["github_installation"]
 
     def github_state(installation: int | None) -> dict:
-        return {"available": github.configured(), "install_url": github.install_url(), "connected": bool(installation), "repos": github.repos(installation) if installation and github.configured() else None}
+        return {"available": github.configured(), "install_url": github.install_url(), "authorize_url": github.authorize_url(), "connected": bool(installation), "repos": github.repos(installation) if installation and github.configured() else None}
 
     @app.get("/api/teams/{team_id}/github")
     def team_github(team_id: int, user=Depends(signed_in_briefly)):
@@ -817,11 +817,24 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
         github_of(user, team_id, edit=True)
         if not github.configured():
             raise HTTPException(503, "GitHub isn't set up for ZeeNote yet. Ask the person who runs ZeeNote.")
-        if not github.user_can_see(body.code, body.installation_id):
-            raise HTTPException(403, "GitHub says this installation isn't yours. Install the app again from this page.")
+        seen = github.installations_seen(body.code)
+        if seen is None:
+            raise HTTPException(502, "GitHub didn't answer. Try Connect GitHub again.")
+        if body.installation_id:
+            if body.installation_id not in seen:
+                raise HTTPException(403, "GitHub says this installation isn't yours. Install the app again from this page.")
+            installation = body.installation_id
+        elif len(seen) == 1:
+            installation = next(iter(seen))
+        elif not seen:
+            raise HTTPException(409, "ZeeNote's app isn't installed on any GitHub account you can see. Use Connect GitHub to install it.")
+        else:
+            raise HTTPException(409, "ZeeNote's app is installed on more than one of your GitHub accounts. Use Connect GitHub and choose the account.")
+        if not seen[installation]:
+            raise HTTPException(403, "ZeeNote's app there reads repos you can't open. Ask an owner of the GitHub account to connect it.")
         with app.state.pool.connection() as conn:
-            conn.execute("update teams set github_installation = %s where id = %s", (body.installation_id, team_id))
-        return github_state(body.installation_id)
+            conn.execute("update teams set github_installation = %s where id = %s", (installation, team_id))
+        return github_state(installation)
 
     @app.delete("/api/teams/{team_id}/github")
     def disconnect_github(team_id: int, user=Depends(signed_in_briefly)):

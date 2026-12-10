@@ -6,8 +6,19 @@ import { Icon } from "@/components/Icon";
 import { Spinner } from "@/components/Spinner";
 
 // Kept while the person is on GitHub, to know on their way back (/github) which team they connected, and that they
-// started it here: a link from someone else has no such note
+// started it here: a link from someone else has no such note. GitHub's sign-in page is kept too, for an account that
+// already has the app: GitHub then sends only the installation back, and the code comes from signing in
 export const PENDING = "zeenote-github";
+export type Pending = { team: number; state: string; authorize: string; installation?: number };
+
+// Opens GitHub's page, with a new state that the way back must bring
+export function goToGitHub(page: string, pending: Omit<Pending, "state">) {
+  const state = crypto.randomUUID();
+  sessionStorage.setItem(PENDING, JSON.stringify({ ...pending, state }));
+  const url = new URL(page); // GitHub's own page, not one of ours
+  url.searchParams.set("state", state);
+  window.location.assign(url);
+}
 
 // A team's connection to ZeeNote's GitHub App. With it, Write report takes the titles and states of PRs and issues
 // from GitHub, so it asks fewer questions
@@ -28,12 +39,8 @@ export function GitHubCard({ teamId, canEdit }: { teamId: number; canEdit: boole
 
   const github = state?.of === teamId ? state.github : null;
 
-  function connect() {
-    const code = crypto.randomUUID();
-    sessionStorage.setItem(PENDING, JSON.stringify({ team: teamId, state: code }));
-    const url = new URL(github!.install_url); // GitHub's own page, not one of ours
-    url.searchParams.set("state", code);
-    window.location.assign(url);
+  function connect(page: string) {
+    goToGitHub(page, { team: teamId, authorize: github!.authorize_url });
   }
 
   async function disconnect() {
@@ -81,8 +88,12 @@ export function GitHubCard({ teamId, canEdit }: { teamId: number; canEdit: boole
         )}
         {github?.available && !github.connected && (canEdit ? (
           <div>
-            <button type="button" className="btn main" onClick={connect}>Connect GitHub</button>
-            <p className="soft small" style={{ marginTop: 8 }}>You install ZeeNote&apos;s app on your GitHub account or organization, choose the repos, and come back here.</p>
+            <button type="button" className="btn main" onClick={() => connect(github.install_url)}>Connect GitHub</button>
+            <p className="soft small" style={{ marginTop: 8 }}>
+              You install ZeeNote&apos;s app on your GitHub account or organization, choose the repos, and come back here.
+              Already installed?{" "}
+              <button type="button" className="link" onClick={() => connect(github.authorize_url)}>Sign in with GitHub to connect it</button>.
+            </p>
           </div>
         ) : (
           <p className="soft">Not connected. A manager of the team can connect it.</p>

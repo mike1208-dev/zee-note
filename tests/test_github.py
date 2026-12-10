@@ -87,6 +87,7 @@ def app_key(monkeypatch):
 
 def test_the_apps_token_is_signed_with_its_key(app_key):
     assert github.configured() and github.install_url() == "https://github.com/apps/zeenote/installations/new"
+    assert github.authorize_url() == "https://github.com/login/oauth/authorize?client_id=id"
     header, payload, signature = github.app_jwt(now=1_000_000).split(".")
     app_key.public_key().verify(base64.urlsafe_b64decode(signature + "=="), f"{header}.{payload}".encode(), padding.PKCS1v15(), hashes.SHA256())
     claims = json.loads(base64.urlsafe_b64decode(payload + "=="))
@@ -125,11 +126,24 @@ def test_a_repo_github_wont_show_or_a_failure_means_no_facts(app_key, monkeypatc
     assert github.lookup(7, "acme/app", []) is None
 
 
-def test_only_someone_who_can_see_the_installation_connects_it(app_key, monkeypatch):
+def test_the_code_shows_the_installations_the_person_can_see(app_key, monkeypatch):
     def answer(request):
         if request.url.path == "/login/oauth/access_token":
             return httpx.Response(200, json={"access_token": "user-token"})
-        return httpx.Response(200, json={"installations": [{"id": 7}]})
+        if request.url.path == "/user/installations":
+            return httpx.Response(200, json={"installations": [{"id": 7}, {"id": 9}]})
+        if request.url.path == "/user/installations/9/repositories":
+            return httpx.Response(200, json={"total_count": 1})  # an organization member who can open one of its repos
+        if request.url.path.startswith("/user/installations/"):
+            return httpx.Response(200, json={"total_count": 3})
+        return httpx.Response(200, json={"total_count": 3})  # what the app itself reads
 
     fake_github(monkeypatch, answer)
-    assert github.user_can_see("code", 7) and not github.user_can_see("code", 8)
+    assert github.installations_seen("code") == {7: True, 9: False}
+
+
+def test_a_bad_code_or_a_failure_shows_no_installations(app_key, monkeypatch):
+    fake_github(monkeypatch, lambda request: httpx.Response(200, json={"error": "bad_verification_code"}))
+    assert github.installations_seen("old") is None
+    fake_github(monkeypatch, lambda request: httpx.Response(502))
+    assert github.installations_seen("code") is None

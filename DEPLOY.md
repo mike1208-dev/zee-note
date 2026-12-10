@@ -27,8 +27,10 @@ browser ──► Cloudflare Pages (web/out: the pages)
 
 5. **GitHub App (optional):** with it, Write report takes the titles and states of PRs and issues from GitHub, so it
    asks fewer questions. On GitHub → **Settings → Developer settings → GitHub Apps → New GitHub App**:
-   - Homepage URL: the Pages address. **Callback URL:** `https://<pages address>/github` (and `http://localhost:3000/github`
-     to try it on this computer). Tick **Request user authorization (OAuth) during installation**.
+   - Homepage URL: the Pages address. **Redirect URI:** `https://<pages address>/github` (and `http://localhost:3000/github`
+     to try it on this computer). Tick **Request user authorization (OAuth) during installation**, and under Post
+     installation tick **Redirect on update**, so a team whose account already has the app comes back after saving
+     the install's settings.
    - Webhook: untick **Active**. ZeeNote asks GitHub when it writes a report; it needs no events.
    - Repository permissions, all **Read-only**: **Metadata**, **Issues**, **Pull requests**. Nothing else.
    - Where it can be installed: **Any account**, so other organizations can install it.
@@ -61,5 +63,10 @@ says otherwise).
   changing it, deploy the web app again.
 - A report's page is `/reports/view?id=42`: plain files have no page made in advance for each report.
 - Supabase's free plan pauses a project after about a week without use; resume it in its dashboard.
-- GitHub: only titles, states, review results and closing issues are read, and only for the numbers in the notes. They're
-  used by code, never sent to the AI service. If GitHub doesn't answer within 8 seconds, the report is written without it.
+- GitHub: only titles, states, review results and closing issues are read, and only for the numbers in the notes. Code
+  uses them to write the report, but the titles are then part of the report, and with AI checks on (the default) the
+  report goes to the AI service to check its rules. So a private repo's PR and issue titles go there too, and a title
+  someone else wrote can sway those rule checks. They're only advice; the checks in code aren't affected. If GitHub
+  doesn't answer within 8 seconds, the report is written without it.
+- GitHub: a person connects a team only if they can open every repo the app reads on that account, as the app reads
+  them all.

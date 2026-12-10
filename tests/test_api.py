@@ -730,14 +730,23 @@ def test_failed_rules_are_hints_and_titles_reach_the_writer(client, monkeypatch)
 def test_a_manager_connects_the_team_to_github(client, monkeypatch):
     illia, mike = sign_in(client, "illia"), sign_in(client, "mike")
     cova = team_id(client, illia, "Cova Team")
-    assert client.get(f"/api/teams/{cova}/github", headers=mike).json() == {"available": False, "install_url": "", "connected": False, "repos": None}
+    assert client.get(f"/api/teams/{cova}/github", headers=mike).json() == {"available": False, "install_url": "", "authorize_url": "", "connected": False, "repos": None}
     body = {"code": "abc", "installation_id": 7}
     assert client.post(f"/api/teams/{cova}/github", headers=illia, json=body).status_code == 503  # GitHub isn't set up
     monkeypatch.setattr(main.github, "configured", lambda: True)
     monkeypatch.setattr(main.github, "repos", lambda installation: ["acme/app"])
-    monkeypatch.setattr(main.github, "user_can_see", lambda code, installation: installation == 7)
+    seen = {"abc": {7: True}, "two": {7: True, 9: True}, "none": {}, "bad": None, "member": {7: False}}
+    monkeypatch.setattr(main.github, "installations_seen", lambda code: seen[code])
     assert client.post(f"/api/teams/{cova}/github", headers=mike, json=body).status_code == 403  # members don't
     assert client.post(f"/api/teams/{cova}/github", headers=illia, json={**body, "installation_id": 8}).status_code == 403  # not theirs
+    assert client.post(f"/api/teams/{cova}/github", headers=illia, json={"code": "bad"}).status_code == 502  # GitHub failed
+    assert client.post(f"/api/teams/{cova}/github", headers=illia, json={**body, "code": "member"}).status_code == 403  # repos they can't open
+    assert client.post(f"/api/teams/{cova}/github", headers=illia, json={"code": "none"}).status_code == 409  # nothing installed
+    assert client.post(f"/api/teams/{cova}/github", headers=illia, json={"code": "two"}).status_code == 409  # which one isn't known
+    assert client.post(f"/api/teams/{cova}/github", headers=illia, json={"code": "two", "installation_id": 9}).status_code == 200
+    assert client.post(f"/api/teams/{cova}/github", headers=illia, json={"code": "abc"}).json()["repos"] == ["acme/app"]  # signed in: their one install
+    with db.connect(client.app.state.database_url) as conn:
+        assert conn.execute("select github_installation from teams where id = %s", (cova,)).fetchone()["github_installation"] == 7
     assert client.post(f"/api/teams/{cova}/github", headers=illia, json=body).json()["repos"] == ["acme/app"]
     assert client.get(f"/api/teams/{cova}/github", headers=mike).json()["connected"]
     assert client.get(f"/api/teams/{cova}/github", headers=sign_in(client, "paul")).status_code == 404  # another company's team

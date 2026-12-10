@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { api, STOPPED, type Ask, type Checked, type Layout, type MySettings, type RuleResult, type SavedTemplate, type Written } from "@/lib/api";
+import { api, STOPPED, type Ask, type Checked, type GitHubState, type Layout, type MySettings, type RuleResult, type SavedTemplate, type Written } from "@/lib/api";
 import { copyReport } from "@/lib/copy";
 import { draftKey, loadDraft, removeDraft, saveDraft, today } from "@/lib/drafts";
 import { useSession } from "@/lib/session";
@@ -67,6 +67,7 @@ export default function WritePage() {
   const [firstSection, setFirstSection] = useState<"Yesterday" | "Weekend">("Yesterday");
   const [hours, setHours] = useState<[string, string]>(["", ""]);
   const [mine, setMine] = useState({ reviewer: "", repo: "", greeting: "" });
+  const [teamRepos, setTeamRepos] = useState<string[]>([]); // the repos the team's GitHub connection reads
   const [busy, setBusy] = useState<"" | "checking" | "writing">("");
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState("");
@@ -101,12 +102,18 @@ export default function WritePage() {
   useEffect(() => {
     if (!team) return;
     let stale = false; // another team chosen before the reply came
-    api<MySettings>(`/teams/${team.id}/settings`)
-      .then((data) => {
+    // with the team connected to GitHub, its repos are offered for the link, and the only one fills an empty link
+    setTeamRepos([]);
+    const repos = api<GitHubState>(`/teams/${team.id}/github`)
+      .then((github) => (github.connected ? (github.repos ?? []).map((repo) => `https://github.com/${repo}`) : []))
+      .catch(() => []);
+    Promise.all([api<MySettings>(`/teams/${team.id}/settings`), repos])
+      .then(([data, found]) => {
         if (stale) return;
         setFirstSection(data.first_section);
         setHours([data.done_hours?.toString() ?? "", data.plan_hours?.toString() ?? ""]);
-        setMine({ reviewer: data.reviewer, repo: data.repo, greeting: data.greeting });
+        setMine({ reviewer: data.reviewer, repo: data.repo || (found.length === 1 ? found[0] : ""), greeting: data.greeting });
+        setTeamRepos(found);
       })
       .catch((e) => !stale && setError(e.message));
     setLayout(null);
@@ -630,7 +637,8 @@ export default function WritePage() {
             )}
             <label>
               <span>GitHub repo link{usesLinks ? "" : " (optional)"}</span>
-              <input {...field("repo")} value={mine.repo} onChange={(event) => { setMine({ ...mine, repo: event.target.value }); clear("repo"); }} placeholder="https://github.com/acme/app" disabled={writing} />
+              <input {...field("repo")} list="team-repos" value={mine.repo} onChange={(event) => { setMine({ ...mine, repo: event.target.value }); clear("repo"); }} placeholder="https://github.com/acme/app" disabled={writing} />
+              <datalist id="team-repos">{teamRepos.map((repo) => <option key={repo} value={repo} />)}</datalist>
               {problem("repo")}
             </label>
             {usesGreeting && (

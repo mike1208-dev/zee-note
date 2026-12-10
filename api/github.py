@@ -95,11 +95,20 @@ def repos(installation: int) -> list[str] | None:
         return None
 
 
-def user_can_see(code: str, installation: int) -> bool:
+def authorize_url() -> str:
     """
-    Whether the person who just installed the App on GitHub can see this installation. GitHub sends the code with them
-    after the install; it's traded for their token, used once and never kept. So no one can connect a team to an
-    installation that isn't theirs by sending its number.
+    GitHub's sign-in page for the App, for a team whose account already has it installed: GitHub then opens the
+    install's settings instead of sending the person back, so they sign in to say which install is theirs.
+    """
+    return f"https://github.com/login/oauth/authorize?client_id={settings()['client_id']}" if configured() else ""
+
+
+def installations_seen(code: str) -> dict[int, bool] | None:
+    """
+    The App's installations the person can see, each with whether they can open every repo it reads. GitHub sends the
+    code with them after the install or the sign-in; it's traded for their token, used once and never kept. So no one
+    can connect a team to an installation that isn't theirs by sending its number, and an organization member can't
+    connect one that reads repos they can't open. None when GitHub fails or the code isn't good.
     """
     try:
         with _client() as http:
@@ -111,12 +120,19 @@ def user_can_see(code: str, installation: int) -> bool:
             reply.raise_for_status()
             token = reply.json().get("access_token")
             if not token:
-                return False
+                return None
             seen = http.get("/user/installations", params={"per_page": 100}, headers={"Authorization": f"Bearer {token}"})
-        seen.raise_for_status()
-        return any(item.get("id") == installation for item in seen.json().get("installations", []))
-    except (httpx.HTTPError, ValueError):
-        return False
+            seen.raise_for_status()
+            found = {}
+            for installation in [item["id"] for item in seen.json().get("installations", []) if isinstance(item.get("id"), int)][:10]:
+                theirs = http.get(f"/user/installations/{installation}/repositories", params={"per_page": 1}, headers={"Authorization": f"Bearer {token}"})
+                every = http.get("/installation/repositories", params={"per_page": 1}, headers={"Authorization": f"Bearer {installation_token(installation)}"})
+                theirs.raise_for_status()
+                every.raise_for_status()
+                found[installation] = theirs.json()["total_count"] >= every.json()["total_count"]
+        return found
+    except (httpx.HTTPError, ValueError, KeyError):
+        return None
 
 
 NUMBER = re.compile(r"^\d{1,7}$")
