@@ -52,7 +52,7 @@ export function htmlToMarkdown(root: HTMLElement): string {
     // an empty line before a part that had one (data-gap), and before one the person added
     if (out.length && (element?.hasAttribute("data-gap") || (element && !["UL", "OL"].includes(element.tagName)))) out.push("");
     if (element && (element.tagName === "UL" || element.tagName === "OL")) list(element, 0, out);
-    else out.push(...lines(element ?? ({ childNodes: [block] } as unknown as Node)).map((line, i, all) => (i < all.length - 1 ? `${line}  ` : line)));
+    else out.push(...lines(element ?? ({ childNodes: [block] } as unknown as Node))); // one line each, as the report writes them
   }
   return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }

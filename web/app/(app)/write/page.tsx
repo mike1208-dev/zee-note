@@ -556,7 +556,7 @@ export default function WritePage() {
                           <span className="faint small">{new Date().toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}</span>
                         </div>
                         {/* typed in like Slack's message box; locked while it's checked, as the Markdown is */}
-                        <EditableReport html={rendered?.html ?? ""} onChange={setText} disabled={checking} />
+                        <EditableReport html={rendered?.text === text ? rendered.html : null} onChange={setText} disabled={checking} />
                       </div>
                     </div>
                   ) : (
