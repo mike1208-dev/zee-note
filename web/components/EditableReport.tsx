@@ -5,14 +5,14 @@ import { htmlToMarkdown } from "@/lib/editing";
 
 // The report as it looks in Slack, edited in place: each change goes back as Markdown (lib/editing.ts), which Copy for
 // Slack, Save and Check again use. The page only draws the report again while it isn't being typed in, so the cursor
-// never jumps
-export function EditableReport({ html, onChange, disabled }: { html: string; onChange: (markdown: string) => void; disabled: boolean }) {
+// never jumps. html is null while it's drawn from older text than what was typed, so the last words never vanish
+export function EditableReport({ html, onChange, disabled }: { html: string | null; onChange: (markdown: string) => void; disabled: boolean }) {
   const box = useRef<HTMLDivElement>(null);
   const shown = useRef(""); // the HTML last put in the box
 
   useEffect(() => {
     const element = box.current;
-    if (!element || html === shown.current || document.activeElement === element) return;
+    if (!element || html === null || html === shown.current || document.activeElement === element) return;
     element.innerHTML = html;
     shown.current = html;
   }, [html]);
@@ -21,10 +21,11 @@ export function EditableReport({ html, onChange, disabled }: { html: string; onC
     if (box.current) onChange(htmlToMarkdown(box.current));
   }
 
-  // once the person is done, the report is drawn from its Markdown again, so it looks as it will in Slack
+  // once the person is done, the report is drawn from its Markdown again, so it looks as it will in Slack. If that
+  // drawing isn't back yet, the effect above puts it in when it comes; if it fails, the typed text stays
   function left() {
     const element = box.current;
-    if (element && html !== shown.current) {
+    if (element && html !== null && html !== shown.current) {
       element.innerHTML = html;
       shown.current = html;
     }
