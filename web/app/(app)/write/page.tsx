@@ -248,11 +248,21 @@ export default function WritePage() {
     }
   }
 
-  // GitHub's page of their installation opens in a new tab, where the account's owner uninstalls the app; ZeeNote
-  // forgets the connection at once. Opened first, in the click itself, so the browser doesn't block the tab
+  // GitHub's page of their installation opens in a new tab, where the account's owner can uninstall the app. Nothing
+  // changes here until they do: back on this tab, the connection is read again, and the API forgets it once GitHub
+  // says the install is gone
   function removeGitHub(page: string) {
+    const teamId = team!.id;
+    window.addEventListener(
+      "focus",
+      () => {
+        api<GitHubState>(`/teams/${teamId}/github?fresh=true`)
+          .then((found) => team?.id === teamId && setGitHub(found))
+          .catch(() => {});
+      },
+      { once: true },
+    );
     window.open(page, "_blank", "noopener,noreferrer");
-    void disconnectGitHub();
   }
 
   const field = (name: Field) => ({ id: `field-${name}`, "aria-invalid": Boolean(problems[name]), "aria-describedby": problems[name] ? `problem-${name}` : undefined });
@@ -727,12 +737,17 @@ export default function WritePage() {
                       {github.settings_url && (
                         <>
                           {" · "}
-                          <button type="button" className="link" onClick={() => removeGitHub(github.settings_url)} disabled={writing} title="Disconnects, and opens GitHub, where the account's owner can uninstall ZeeNote's app">Remove</button>
+                          <button type="button" className="link" onClick={() => removeGitHub(github.settings_url)} disabled={writing} title="Opens GitHub, where the account's owner can uninstall ZeeNote's app">Remove</button>
                         </>
                       )}
                     </>
                   ) : (
-                    <><button type="button" className="link" onClick={() => connectGitHub(github.install_url)} disabled={writing}>Connect GitHub</button> to fill it in.</>
+                    <>
+                      {/* GitHub sends them back only after they install the app or save on Configure. sign in: for
+                          someone whose organization's owner already installed it, which they can't configure */}
+                      <button type="button" className="link" onClick={() => connectGitHub(github.install_url)} disabled={writing} title="On an account that already has the app, click Configure, then Save">Connect GitHub</button> to fill it in, or{" "}
+                      <button type="button" className="link" onClick={() => connectGitHub(github.authorize_url)} disabled={writing} title="When your organization's owner already installed ZeeNote's app">sign in</button> if your company already has it.
+                    </>
                   )}
                 </span>
               )}

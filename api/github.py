@@ -106,27 +106,51 @@ def installation_token(installation: int) -> str:
     return token
 
 
-_pages: dict[int, str] = {}  # installation -> its settings page on GitHub, kept in memory: it doesn't change
+_gone: set[int] = set()  # installations GitHub says no longer exist: the app was uninstalled there
+
+
+def gone(installation: int) -> bool:
+    return installation in _gone
+
+
+def _missing(installation: int, e: Exception) -> bool:
+    """
+    Whether GitHub answered that the installation doesn't exist (404). Then nothing about it is kept, so the API can
+    forget the connections to it.
+    """
+    if not (isinstance(e, httpx.HTTPStatusError) and e.response.status_code == 404):
+        return False
+    _gone.add(installation)
+    for kept in (_tokens, _repos, _pages):
+        kept.pop(installation, None)
+    return True
+
+
+_pages: dict[int, tuple[str, float]] = {}  # installation -> (its settings page on GitHub, when GitHub said so)
+PAGE_FOR = 3600  # seconds: an organization's new name shows within the hour
 
 
 def settings_page(installation: int) -> str:
     """
     GitHub's settings page of the installation, where the owner of its account or organization changes its repos or
-    uninstalls the app; GitHub checks who may. "" when GitHub doesn't answer.
+    uninstalls the app; GitHub checks who may. "" when GitHub doesn't answer, and then it isn't asked again for two
+    minutes, so a slow GitHub doesn't slow each Write report down.
     """
-    if installation in _pages:
-        return _pages[installation]
+    page, when = _pages.get(installation, ("", 0))
+    if time.time() - when < (PAGE_FOR if page else REPOS_FOR):
+        return page
     try:
         with _client() as http:
             reply = http.get(f"/app/installations/{installation}", headers={"Authorization": f"Bearer {app_jwt()}"})
         reply.raise_for_status()
         page = reply.json().get("html_url") or ""
     except Exception as e:  # GitHub, or a key it can't use: the page opens without the link
-        log.warning("GitHub: reading the installation's page failed: %s", type(e).__name__)
+        if not _missing(installation, e):
+            log.warning("GitHub: reading the installation's page failed: %s", type(e).__name__)
+            _pages[installation] = ("", time.time())
         return ""
-    if not page.startswith("https://github.com/"):
-        return ""
-    _pages[installation] = page
+    page = page if page.startswith("https://github.com/") else ""
+    _pages[installation] = (page, time.time())
     return page
 
 
@@ -147,6 +171,8 @@ def repos(installation: int, fresh: bool = False) -> list[str] | None:
         with _client() as http:
             found = sorted(repo["full_name"] for repo in _every(http, "/installation/repositories", "repositories", {"Authorization": f"Bearer {installation_token(installation)}"}))
     except Exception as e:  # GitHub, or a key it can't use: the page still opens, with the repos known
+        if _missing(installation, e):
+            return None
         log.warning("GitHub: reading the repos failed: %s", type(e).__name__)
         return known
     _repos[installation] = (found, time.time())

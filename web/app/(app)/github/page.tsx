@@ -42,7 +42,7 @@ async function attempt(query: URLSearchParams): Promise<Outcome> {
   }
   // an organization member who isn't an owner can only ask its owners for the app: nothing is installed yet
   if (query.get("setup_action") === "request") {
-    return { ok: false, text: "Your request went to the organization's owners. Click Connect GitHub again once they approve it.", back: pending?.back ?? "/write" };
+    return { ok: false, text: "Your request went to the organization's owners. Once they approve it, click sign in next to Connect GitHub on Write report.", back: pending?.back ?? "/write" };
   }
   // only a connection started on this browser's Write report, so a link from someone else connects nothing
   // a code needs this tab's state back; GitHub's ID alone only leads on to signing in, which brings a new state

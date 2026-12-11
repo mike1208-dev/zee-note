@@ -860,7 +860,7 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
         if link and github.configured():
             now = github.repos(link["installation"], fresh)
             repos = (link["repos"] or None) if now is None else [repo for repo in now if repo in link["repos"]]
-            settings_url = github.settings_page(link["installation"])
+            settings_url = github.settings_page(link["installation"]) if now is not None else ""  # GitHub failed just now: not asked again
         return {
             "available": github.configured(),
             "install_url": github.install_url(),
@@ -872,7 +872,13 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
 
     @app.get("/api/teams/{team_id}/github")
     def my_team_github(team_id: int, fresh: bool = False, user=Depends(signed_in_briefly)):
-        return github_state(github_of(user, team_id), fresh)
+        link = github_of(user, team_id)
+        state = github_state(link, fresh)
+        if link and github.gone(link["installation"]):  # the app was uninstalled there: the connection goes too
+            with app.state.pool.connection() as conn:
+                conn.execute("delete from github_links where installation = %s", (link["installation"],))
+            return github_state(None)
+        return state
 
     @app.post("/api/teams/{team_id}/github")
     def connect_github(team_id: int, body: GitHubIn, user=Depends(signed_in_briefly)):

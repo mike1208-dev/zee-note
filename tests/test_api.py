@@ -807,3 +807,21 @@ def test_a_number_github_doesnt_have_is_a_notice_and_its_questions_list_their_it
     asks = {ask["ask"]: ask for ask in client.post("/api/reports/write", headers=mike, json=body).json()["asks"]}
     assert asks[said]["notice"] and not asks[said]["hint"]  # said, with nothing to answer
     assert asks["This is finished on GitHub already. Is it still a plan for today?"]["items"] == ["issue-17", "PR #16"]  # a choice for each
+
+
+def test_a_connection_to_an_uninstalled_app_is_forgotten(client, monkeypatch):
+    mike, illia = sign_in(client, "mike"), sign_in(client, "illia")
+    cova = team_id(client, mike, "Cova Team")
+    with db.connect(client.app.state.database_url) as conn:
+        for name in ("Mike", "Illia"):
+            conn.execute("insert into github_links (email, team_id, installation, repos) values (%s, %s, 7, '{acme/app}')", (dict(db.USERS)[name][0], cova))
+    monkeypatch.setattr(main.github, "configured", lambda: True)
+    pages = []
+    monkeypatch.setattr(main.github, "settings_page", lambda installation: pages.append(installation) or "https://github.com/settings/installations/7")
+    monkeypatch.setattr(main.github, "repos", lambda installation, fresh=False: None)  # GitHub failed
+    monkeypatch.setattr(main.github, "gone", lambda installation: False)
+    failed = client.get(f"/api/teams/{cova}/github", headers=mike).json()
+    assert failed["connected"] and failed["settings_url"] == "" and pages == []  # not asked again while GitHub fails
+    monkeypatch.setattr(main.github, "gone", lambda installation: True)  # uninstalled on GitHub
+    assert client.get(f"/api/teams/{cova}/github", headers=mike).json()["connected"] is False
+    assert client.get(f"/api/teams/{cova}/github", headers=illia).json()["connected"] is False  # everyone's connection to it

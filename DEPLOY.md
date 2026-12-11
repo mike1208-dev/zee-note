@@ -30,20 +30,22 @@ browser ──► Cloudflare Pages (web/out: the pages)
    - Homepage URL: the Pages address. **Redirect URI:** `https://<pages address>/github` first, since GitHub sends people
      back to the first one, and `http://localhost:3000/github` after it to try it on this computer. Tick **Request user
      authorization (OAuth) during installation**.
-   - When it's created, under **Advanced**, click **Make public**, so other accounts and organizations can install it.
    - Webhook: untick **Active**. ZeeNote asks GitHub when it writes a report; it needs no events.
    - Repository permissions, all **Read-only**: **Metadata**, **Issues**, **Pull requests**. Nothing else.
-   - Where it can be installed: **Any account**.
+   - Where it can be installed: **Any account**, so other accounts and organizations can install it. An app made for
+     **Only on this account** can be changed later under **Advanced → Make public**.
    - After creating it: note the **App ID**, the **Client ID** and the app's short name in its public link
      (`github.com/apps/<slug>`); **Generate a new client secret** and **Generate a private key** (a `.pem` file).
    - On Render, set `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`, and
      `GITHUB_APP_PRIVATE_KEY`: the `.pem` file's text, with its line breaks as `\n`. Never commit the key.
    - Each person then clicks **Connect GitHub** under **GitHub repo link** on Write report. GitHub asks where to install
      the app and which repos it reads; on an account that already has it, they click **Configure**, choose the repos and
-     save. GitHub then sends them back, their link is filled in from those repos, and their reports look up PRs and
-     issues with it. In an organization, only an owner can install the app; anyone else sends the owners a request and
-     connects once they approve. **Change repos** opens the same page, **Disconnect** goes back to typing the link, and
-     **Remove** also opens GitHub's page of the install, where the account's owner can uninstall the app.
+     click **Save**, as GitHub only sends them back after a save. Their link is then filled in from those repos, and
+     their reports look up PRs and issues with it. In an organization, only an owner can install the app; when an owner
+     already did, anyone else clicks **sign in** next to Connect GitHub instead, which connects them to the repos they
+     can open there. **Change repos** opens GitHub's page again, **Disconnect** goes back to typing the link, and
+     **Remove** opens GitHub's page of the install, where the account's owner can uninstall the app. Once it's
+     uninstalled, ZeeNote forgets the connections to it.
 
 ## Try it on this computer
 

@@ -171,6 +171,7 @@ def app_key(monkeypatch):
     monkeypatch.setattr(github, "_tokens", {})
     monkeypatch.setattr(github, "_repos", {})
     monkeypatch.setattr(github, "_pages", {})
+    monkeypatch.setattr(github, "_gone", set())
     return key
 
 
@@ -287,5 +288,24 @@ def test_the_installations_settings_page_is_read_once(app_key, monkeypatch):
     answers[0] = httpx.Response(502)
     assert github.settings_page(7) == page and len(sent) == 1  # kept: it doesn't change
     assert github.settings_page(8) == ""  # GitHub failed: no link
+    asked = len(sent)
+    assert github.settings_page(8) == "" and len(sent) == asked  # and not asked again so soon
     answers[0] = httpx.Response(200, json={"html_url": "https://evil.example/settings"})
     assert github.settings_page(9) == ""  # only a page on GitHub
+    monkeypatch.setattr(github, "PAGE_FOR", 0)
+    answers[0] = httpx.Response(200, json={"html_url": page.replace("acme", "acme-inc")})
+    assert github.settings_page(7) == page.replace("acme", "acme-inc")  # an organization's new name shows
+
+
+def test_an_uninstalled_installation_is_gone(app_key, monkeypatch):
+    def answer(request):
+        return httpx.Response(404, json={"message": "Not Found"})
+
+    sent = fake_github(monkeypatch, answer)
+    monkeypatch.setattr(github, "installation_token", lambda installation: (_ for _ in ()).throw(httpx.HTTPStatusError("gone", request=httpx.Request("POST", github.API), response=httpx.Response(404))))
+    github._repos[7] = (["acme/app"], 0)
+    assert github.repos(7) is None and github.gone(7)  # not the repos known before: it's uninstalled
+    assert 7 not in github._repos
+    github._gone.clear()
+    assert github.settings_page(7) == "" and github.gone(7) and sent[-1].url.path == "/app/installations/7"
+    assert not github.gone(8)
