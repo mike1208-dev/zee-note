@@ -130,8 +130,10 @@ export default function WritePage() {
     Promise.all([settings, connection])
       .then(([data, found]) => {
         if (stale) return;
+        // a connected repo fills an empty link, or one kept from before when they've just connected. Otherwise their
+        // own link stays, as one of the choices
         const links = linksOf(found);
-        if (links.length && !links.includes(data.repo)) setMine((now) => ({ ...now, repo: links[0] }));
+        if (links.length && !links.includes(data.repo) && (!data.repo || fresh)) setMine((now) => ({ ...now, repo: links[0] }));
         sessionStorage.removeItem(FRESH);
         setGitHub(found);
         setGitHubOf(team.id);
@@ -225,6 +227,8 @@ export default function WritePage() {
 
   const clear = (name: Field) => problems[name] && setProblems({ ...problems, [name]: "" });
   const links = linksOf(github);
+  // the connection's repos, and the person's own link when it isn't one of them
+  const repoChoices = links.length && mine.repo && !links.includes(mine.repo) ? [mine.repo, ...links] : links;
 
   // the person's GitHub for this team: its sign-in, or the page of repos the app reads. The notes stay in this page's
   // draft while they're on GitHub
@@ -332,6 +336,7 @@ export default function WritePage() {
       issues: answersTo(BY_ITEM.issues, asks, given),
       days: answersTo(BY_ITEM.days, asks, given),
       blockers: answersTo(BY_ITEM.blockers, asks, given),
+      pr_statuses: answersTo(BY_ITEM.prStatuses, asks, given),
     };
     // no answers, and the same settings: the report Check notes wrote is the one, at once and without the AI
     if (!answered.length && Object.values(own).every((given) => !Object.keys(given).length) && askedWith.current === settingsNow()) {
@@ -693,12 +698,12 @@ export default function WritePage() {
               {gitHubOf !== team?.id ? (
                 // GitHub's answer can take a few seconds: no link to edit or check until it's known
                 <div className="row soft small" style={{ gap: 8, minHeight: 38 }} role="status"><Spinner /> Checking GitHub…</div>
-              ) : links.length === 1 ? (
+              ) : repoChoices.length === 1 ? (
                 // from the GitHub connection: Disconnect to type another
                 <input {...field("repo")} aria-labelledby="repo-link" value={links[0].replace("https://github.com/", "")} readOnly title={links[0]} />
-              ) : links.length ? (
+              ) : repoChoices.length ? (
                 <Select id="field-repo" labelledBy="repo-link" value={mine.repo} onChange={(value) => { setMine({ ...mine, repo: value }); clear("repo"); }} disabled={writing}
-                  options={links.map((link) => ({ value: link, label: link.replace("https://github.com/", "") }))} />
+                  options={repoChoices.map((link) => ({ value: link, label: link.replace("https://github.com/", "") }))} />
               ) : (
                 <input {...field("repo")} aria-labelledby="repo-link" value={mine.repo} onChange={(event) => { setMine({ ...mine, repo: event.target.value }); clear("repo"); }} placeholder="https://github.com/acme/app" disabled={writing} />
               )}

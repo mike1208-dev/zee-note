@@ -92,6 +92,30 @@ def test_a_pr_the_notes_call_merged_but_github_doesnt_is_asked_about():
     assert draft.done[0].ref_statuses == {"PR #102": "Merged"}  # asked, never changed
     draft = write(notes, answer, {"95": Found("issue", "Booking date", "Done"), "102": Found("pr", "Booking date", "Merged", ["95"])})
     assert not asked(draft, "Your notes say this PR is merged")
+    draft = write(notes, answer, {"95": Found("issue", "Booking date", "Open"), "102": Found("pr", "Booking date", "Closed", ["95"])})
+    assert asked(draft, "Your notes say this PR is merged")  # closed without a merge
+
+
+def test_an_answer_to_a_github_question_stands_and_isnt_asked_again():
+    answer = {"done": [{"task": "Fixed the booking date", "issue": "95", "refs": [{"ref": "PR #102", "status": "Merged"}]}], "plans": [{"task": "Write the tests"}]}
+    notes = "yesterday: issue 95 fixed the booking date, pr 102 merged\ntoday: write the tests\nno blockers"
+    facts = {"95": Found("issue", "Booking date", "Open"), "102": Found("pr", "Booking date", "Changes requested", ["95"])}
+    for said, status in (("Merged", "Merged"), ("Not merged yet", "In review")):
+        draft = write(notes, answer, facts, pr_statuses={"PR #102 (GitHub: Changes requested)": said})
+        assert not asked(draft, "Your notes say this PR is merged") and draft.done[0].ref_statuses == {"PR #102": status}
+        assert "GitHub:" not in draft.notes  # GitHub's words never become the person's notes
+
+    answer = {"done": [{"task": "Fixed the booking date", "issue": "95", "status": "Done"}], "plans": [{"task": "Add the email check", "issue": "96"}]}
+    notes = "yesterday: issue 95 fixed the booking date, done\ntoday: issue 96 add the email check\nno blockers"
+    facts = {"95": Found("issue", "Booking date", "Done"), "96": Found("issue", "Email check", "Done")}
+    draft = write(notes, answer, facts, days={"issue-96": "Still a plan for today"})
+    assert not asked(draft, "This is finished on GitHub already") and [item.issue for item in draft.plans] == ["96"]
+
+    answer = {"done": [{"task": "Fixed the booking date", "issue": "48", "refs": [{"ref": "PR #50", "status": "In review"}]}], "plans": [{"task": "Write the tests"}]}
+    notes = "yesterday: issue 48 fixed the booking date, pr 50 in review\ntoday: write the tests\nno blockers"
+    facts = {"48": Found("issue", "Booking date", "Open"), "50": Found("pr", "Edit like Slack", "In review", ["45"])}
+    draft = write(notes, answer, facts, issues={"PR #50 (on GitHub it closes issue-45)": "48"})
+    assert not asked(draft, "This PR is under another issue") and draft.done[0].issue == "48"
 
 
 def test_a_plan_github_says_is_finished_is_asked_about():
@@ -181,6 +205,31 @@ def test_one_request_looks_up_every_number(app_key, monkeypatch):
     assert sent[-1].headers["Authorization"] == "Bearer installation-token"
     github.lookup(7, "acme/app", ["140"])
     assert sum(request.url.path.endswith("/access_tokens") for request in sent) == 1  # the token is used again while it lasts
+
+
+def test_a_number_with_a_leading_zero_is_asked_without_it(app_key, monkeypatch):
+    repository = {"n123": {"__typename": "Issue", "title": "Booking date", "state": "OPEN"}}
+    sent = fake_github(monkeypatch, lambda request: httpx.Response(200, json={"data": {"repository": repository}}))
+    facts = github.lookup(7, "acme/app", ["0123", "123"])
+    assert "number: 123)" in json.loads(sent[-1].content)["query"] and "0123" not in json.loads(sent[-1].content)["query"]
+    assert facts["0123"] == facts["123"] == Found("issue", "Booking date", "Open")
+
+
+def test_a_key_github_cant_use_means_no_facts_not_a_failure(app_key, monkeypatch):
+    monkeypatch.setattr(github, "installation_token", lambda installation: (_ for _ in ()).throw(TypeError("not an RSA key")))
+    assert github.lookup(7, "acme/app", ["140"]) is None
+    assert github.repos(7) is None
+
+
+def test_every_page_of_repos_is_read(app_key, monkeypatch):
+    names = [f"acme/repo{n:03}" for n in range(150)]
+
+    def answer(request):
+        page = int(request.url.params["page"])
+        return httpx.Response(200, json={"repositories": [{"full_name": name} for name in names[(page - 1) * 100 : page * 100]]})
+
+    fake_github(monkeypatch, answer)
+    assert github.repos(7) == names
 
 
 @pytest.mark.parametrize("answer", [lambda request: httpx.Response(200, json={"data": {"repository": None}}), lambda request: httpx.Response(502)])

@@ -288,6 +288,7 @@ def extract(
     blockers: dict[str, str] | None = None,
     github: Facts | None = None,
     repo: str = "",
+    pr_statuses: dict[str, str] | None = None,
 ) -> Draft:
     """
     Sorts the notes into fields with the AI, then checks every field against the notes. model: llm_checks.app_model() by default.
@@ -299,6 +300,7 @@ def extract(
     days and blockers: the answers to "Is this a plan, or is it done already?" and "Is this a blocker?", the same way.
     github: what GitHub says about the numbers in the notes (checker/github.py), or None without it. Used by code only.
     repo: the repo GitHub was asked about ("acme/app"): a link to another repo isn't matched with its answer.
+    pr_statuses: the answers to "Your notes say this PR is merged, but GitHub says it isn't", by its PR.
     """
     model = model or llm_checks.app_model()
     if not notes.strip():
@@ -340,7 +342,7 @@ def extract(
         **{name: _text(data.get(name)) for name in ("reviewer", "report_date")},
         notes=notes,
     )
-    return check_facts(draft, notes, day or date.today(), first_section, titles, done_statuses, exact, issues, days, blockers, github, repo)
+    return check_facts(draft, notes, day or date.today(), first_section, titles, done_statuses, exact, issues, days, blockers, github, repo, pr_statuses)
 
 
 def _numbers(text: str) -> set[str]:
@@ -591,12 +593,17 @@ def _list_question(question: str, items: list[str]) -> list[str]:
     return [f"{question} {'; '.join(dict.fromkeys(items))}"] if items else []
 
 
-def _github_checks(draft: Draft, github: Facts, repo: str = "") -> list[str]:
+def _bare(key: str) -> str:
+    return re.sub(r"\s+\((?:on )?GitHub\b[^)]*\)$", "", key.strip())
+
+
+def _github_checks(draft: Draft, github: Facts, repo: str = "", answered: set[str] | None = None) -> list[str]:
     """
     What GitHub says against the notes, asked rather than changed: the notes may tell of yesterday, and GitHub of now.
     Only what can't be both: a PR merged that GitHub says isn't, a plan for work GitHub says is finished, and a PR under
-    an issue it doesn't close.
+    an issue it doesn't close. Not what the person answered already (answered: the items, in lower case).
     """
+    answered = answered or set()
     def pr(ref: str):
         found = github.get(_ref_number(ref, repo))
         return found if found and found.kind == "pr" else None
@@ -605,20 +612,20 @@ def _github_checks(draft: Draft, github: Facts, repo: str = "") -> list[str]:
         f"{ref} (GitHub: {found.status})"
         for item in draft.done
         for ref, status in item.ref_statuses.items()
-        if status == "Merged" and (found := pr(ref)) and found.status not in ("Merged", "Closed")
+        if status == "Merged" and ref.lower() not in answered and (found := pr(ref)) and found.status != "Merged"  # "Closed": closed without a merge
     ]
     finished = []
     for item in draft.plans:
         issue = github.get(item.issue) if item.issue else None
-        if issue and issue.kind == "issue" and issue.status == "Done":
+        if issue and issue.kind == "issue" and issue.status == "Done" and f"issue-{item.issue}" not in answered:
             finished.append(f"issue-{item.issue}")
-        finished += [ref for ref in item.refs if (found := pr(ref)) and found.status == "Merged"]
+        finished += [ref for ref in item.refs if ref.lower() not in answered and (found := pr(ref)) and found.status == "Merged"]
     elsewhere = [
         f"{ref} (on GitHub it closes {', '.join(f'issue-{number}' for number in found.closes)})"
         for item in [*draft.done, *draft.plans]
         if item.issue
         for ref in item.refs
-        if (found := pr(ref)) and found.closes and item.issue not in found.closes
+        if ref.lower() not in answered and (found := pr(ref)) and found.closes and item.issue not in found.closes
     ]
     return [
         *_list_question("Your notes say this PR is merged, but GitHub says it isn't. Which is right?", not_merged),
@@ -640,6 +647,7 @@ def check_facts(
     blockers: dict[str, str] | None = None,
     github: Facts | None = None,
     repo: str = "",
+    pr_statuses: dict[str, str] | None = None,
 ) -> Draft:
     """
     Removes what the notes don't support, and adds a question for what is missing or doubtful.
@@ -649,6 +657,9 @@ def check_facts(
     the issue a PR closes), so those aren't asked; what the notes say stays. A number GitHub doesn't have is asked about.
     """
     github = github or {}
+    # an answer's item, without what GitHub said next to it: "PR #102 (GitHub: In review)" is "PR #102"
+    issues, days, pr_statuses = ({_bare(key): answer for key, answer in (answers or {}).items()} for answers in (issues, days, pr_statuses))
+    settled = {key.lower() for key, answer in [*issues.items(), *days.items(), *pr_statuses.items()] if answer.strip()}
     ask, low = draft.questions, notes.lower()
     tasks = [*draft.done, *draft.plans]
     for name in ("blockers", "others"):
@@ -958,6 +969,15 @@ def check_facts(
         item.ref_statuses = given
         if pulls and not mine:
             item.status = ""
+    # "Merged" or "Not merged yet", for a PR GitHub says isn't merged: the person's word stands, and isn't asked again
+    for key, answer in pr_statuses.items():
+        number = _ref_number(key, repo)
+        for item in draft.done:
+            for ref in [ref for ref in item.ref_statuses if ref == key or (number and _ref_number(ref, repo) == number)]:
+                if answer.strip().lower() == "merged":
+                    item.ref_statuses[ref] = "Merged"
+                elif (on_github := github.get(_ref_number(ref, repo))) and on_github.kind == "pr":
+                    item.ref_statuses[ref] = "In review" if on_github.status == "Changes requested" else on_github.status
     ask += _list_question("Your notes say both that this is finished and that it isn't. Which is right?", list(dict.fromkeys(conflicts)))
     ask += _list_question("What is the status (Done or In progress)?", unclear)
     ask += _list_question("What is the status of the PR (for example Merged or In review)?", unclear_prs)
@@ -965,7 +985,7 @@ def check_facts(
     if missing := [f"#{number}" for number, found in sorted(github.items(), key=lambda pair: int(pair[0])) if found is None]:
         names = ", ".join(missing[:-1]) + f" and {missing[-1]}" if len(missing) > 1 else missing[0]
         ask.append(f"{names} {'aren' if len(missing) > 1 else 'isn'}'t in the repo on GitHub. If it's a typo, fix it in your notes and click Check notes again.")
-    ask += _github_checks(draft, github, repo)
+    ask += _github_checks(draft, github, repo, settled)
 
     # The same numbers for two tasks with different statuses or projects are in two repos
     for number, kind in {(item.issue, "issue") for item in draft.done if item.issue}:

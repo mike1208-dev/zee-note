@@ -164,6 +164,7 @@ class WriteIn(SettingsIn):
     issues: dict[Annotated[str, Field(max_length=200)], Answer] = Field({}, max_length=50)  # to "Which issue is this (PR) for?"
     days: dict[Annotated[str, Field(max_length=200)], Answer] = Field({}, max_length=50)  # to "Is this a plan, or is it done already?"
     blockers: dict[Annotated[str, Field(max_length=200)], Answer] = Field({}, max_length=50)  # to "Is this a blocker?"
+    pr_statuses: dict[Annotated[str, Field(max_length=200)], Answer] = Field({}, max_length=50)  # to "Your notes say this PR is merged, but GitHub says it isn't"
     check_ai: bool = True
 
     _day = field_validator("day")(near_today)
@@ -640,6 +641,7 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
                 issues=body.issues,
                 days=body.days,
                 blockers=body.blockers,
+                pr_statuses=body.pr_statuses,
                 github=facts,
                 repo=name,
             )
@@ -852,11 +854,11 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
             return my_github(conn, user, team_id)
 
     def github_state(link: dict | None, fresh: bool = False) -> dict:
-        # the person's repos that the app still reads, or theirs as they were while GitHub doesn't answer
+        # the person's repos that the app still reads, or theirs as they were while GitHub doesn't answer (None: none known)
         repos = None
         if link and github.configured():
             now = github.repos(link["installation"], fresh)
-            repos = link["repos"] if now is None else [repo for repo in now if repo in link["repos"]]
+            repos = (link["repos"] or None) if now is None else [repo for repo in now if repo in link["repos"]]
         return {"available": github.configured(), "install_url": github.install_url(), "authorize_url": github.authorize_url(), "connected": bool(link), "repos": repos}
 
     @app.get("/api/teams/{team_id}/github")

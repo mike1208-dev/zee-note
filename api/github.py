@@ -76,6 +76,24 @@ def _client() -> httpx.Client:
     )
 
 
+PAGES = 10  # at most 1,000 repos or installations: more than any team reports on
+
+
+def _every(http: httpx.Client, path: str, key: str, headers: dict) -> list[dict]:
+    """
+    Every item of a list GitHub sends 100 at a time ("repositories" or "installations"), page by page.
+    """
+    items: list[dict] = []
+    for page in range(1, PAGES + 1):
+        reply = http.get(path, params={"per_page": 100, "page": page}, headers=headers)
+        reply.raise_for_status()
+        found = reply.json().get(key, [])
+        items += found
+        if len(found) < 100:
+            break
+    return items
+
+
 def installation_token(installation: int) -> str:
     token, until = _tokens.get(installation, ("", 0))
     if token and until - time.time() > 300:  # five minutes to spare, so it never ends in the middle of a report
@@ -103,10 +121,9 @@ def repos(installation: int, fresh: bool = False) -> list[str] | None:
         return known
     try:
         with _client() as http:
-            reply = http.get("/installation/repositories", params={"per_page": 100}, headers={"Authorization": f"Bearer {installation_token(installation)}"})
-        reply.raise_for_status()
-        found = sorted(repo["full_name"] for repo in reply.json().get("repositories", []))
-    except (httpx.HTTPError, KeyError, ValueError):
+            found = sorted(repo["full_name"] for repo in _every(http, "/installation/repositories", "repositories", {"Authorization": f"Bearer {installation_token(installation)}"}))
+    except Exception as e:  # GitHub, or a key it can't use: the page still opens, with the repos known
+        log.warning("GitHub: reading the repos failed: %s", type(e).__name__)
         return known
     _repos[installation] = (found, time.time())
     return found
@@ -141,14 +158,11 @@ def installations_seen(code: str, chosen: int | None = None) -> dict[int, dict] 
                 log.warning("GitHub: the sign-in code was refused (%s)", reply.json().get("error", "no token"))
                 return None
             mine = {"Authorization": f"Bearer {token}"}
-            seen = http.get("/user/installations", params={"per_page": 100}, headers=mine)
-            seen.raise_for_status()
-            found = {item["id"]: {"account": (item.get("account") or {}).get("login", "")} for item in seen.json().get("installations", []) if isinstance(item.get("id"), int)}
+            seen = _every(http, "/user/installations", "installations", mine)
+            found = {item["id"]: {"account": (item.get("account") or {}).get("login", "")} for item in seen if isinstance(item.get("id"), int)}
             target = chosen if chosen in found else next(iter(found)) if not chosen and len(found) == 1 else None
             if target:
-                theirs = http.get(f"/user/installations/{target}/repositories", params={"per_page": 100}, headers=mine)
-                theirs.raise_for_status()
-                found[target]["repos"] = sorted(repo["full_name"] for repo in theirs.json().get("repositories", []))
+                found[target]["repos"] = sorted(repo["full_name"] for repo in _every(http, f"/user/installations/{target}/repositories", "repositories", mine))
         log.info("GitHub: the person can see %s", {key: value["account"] for key, value in found.items()} or "no installation")
         return found
     except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
@@ -164,7 +178,9 @@ def lookup(installation: int, repo: str, numbers: list[str]) -> Facts | None:
     What GitHub has for each number in the repo ("acme/app"), with one request: a PR or an issue, or None when the repo
     has no such number. None in all when the repo can't be read or GitHub doesn't answer.
     """
-    numbers = list(dict.fromkeys(number for number in numbers if NUMBER.match(number)))[:MOST_NUMBERS]
+    # "#0123" is asked as 123, as GraphQL refuses a number with a leading zero, and answered for "0123" too
+    asked = {number: str(int(number)) for number in dict.fromkeys(number for number in numbers if NUMBER.match(number)) if int(number)}
+    numbers = list(dict.fromkeys(asked.values()))[:MOST_NUMBERS]
     owner, _, name = repo.partition("/")
     if not numbers or not owner or not name:
         return None
@@ -180,8 +196,10 @@ def lookup(installation: int, repo: str, numbers: list[str]) -> Facts | None:
             reply = http.post("/graphql", json={"query": query, "variables": {"owner": owner, "name": name}}, headers={"Authorization": f"Bearer {installation_token(installation)}"})
         reply.raise_for_status()
         found = (reply.json().get("data") or {}).get("repository")
-    except (httpx.HTTPError, KeyError, ValueError):
+    except Exception as e:  # GitHub, or a key it can't use: the report is written without it
+        log.warning("GitHub: the lookup failed: %s", type(e).__name__)
         return None
     if found is None:  # a repo the App can't read, or that doesn't exist
         return None
-    return {number: from_graphql(found.get(f"n{number}")) for number in numbers}
+    facts = {number: from_graphql(found.get(f"n{number}")) for number in numbers}
+    return {**facts, **{written: facts[number] for written, number in asked.items() if number in facts}}

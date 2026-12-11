@@ -48,9 +48,11 @@ const STATUS = "What is the status (Done or In progress)?";
 // the same for a vague task's clearer words, and the issue or PR of a task
 export const BY_ITEM = {
   exact: "What exactly was done, or will be done?",
-  issues: ["Which issue is this PR for?", "Which issue is this for?"],
-  days: "Is this a plan, or is it done already?",
+  issues: ["Which issue is this PR for?", "Which issue is this for?", "This PR is under another issue in your notes. Which issue is it for?"],
+  days: ["Is this a plan, or is it done already?", "This is finished on GitHub already. Is it still a plan for today?"],
   blockers: "Is this a blocker?",
+  // what GitHub says against the notes: answered, they aren't asked again
+  prStatuses: "Your notes say this PR is merged, but GitHub says it isn't. Which is right?",
 } as const;
 const OWN_WAY = new Set<string>([TITLE, STATUS, ...Object.values(BY_ITEM).flat()]);
 
