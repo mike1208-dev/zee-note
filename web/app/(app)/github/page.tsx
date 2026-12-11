@@ -1,10 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import { api, type GitHubState } from "@/lib/api";
-import { PENDING, goToGitHub, type Pending } from "@/components/GitHubCard";
+import { PENDING, goToGitHub, type Pending } from "@/lib/github";
 import { PageHead } from "@/components/Shell";
 import { Spinner } from "@/components/Spinner";
 
@@ -20,38 +20,79 @@ export default function GitHubPage() {
   );
 }
 
+type Choice = { id: number; account: string };
+type Outcome = { ok: boolean; text: string } | { pending: Omit<Pending, "state">; choices: Choice[] } | null; // null: on to GitHub
+
+// One attempt for each way back from GitHub, kept here: React runs the page's effect twice while developing, and the
+// note and the code can each be used only once
+const attempts = new Map<string, Promise<Outcome>>();
+
+async function attempt(query: URLSearchParams): Promise<Outcome> {
+  const pending = JSON.parse(sessionStorage.getItem(PENDING) ?? "null") as Pending | null;
+  sessionStorage.removeItem(PENDING); // used once
+  const installation = Number(query.get("installation_id")) || pending?.installation;
+  const code = query.get("code") ?? "";
+  const state = query.get("state");
+  // back from Choose repos on GitHub: the team is connected already, and its repos are read again on Template and rules
+  if (!pending && query.get("setup_action") === "update") return { ok: true, text: "Your repo choice is saved on GitHub. Going back to Template and rules…" };
+  // only a connection started from this browser's Template page, so a link from someone else connects nothing
+  // a code needs this tab's state back; GitHub's ID alone only leads on to signing in, which brings a new state
+  if (!pending || (code && state !== pending.state) || (!code && !installation)) {
+    return { ok: false, text: "Nothing was connected. Start again with Connect GitHub on Template and rules." };
+  }
+  const next = { team: pending.team, authorize: pending.authorize, install: pending.install };
+  if (!code) {
+    goToGitHub(pending.authorize, { ...next, installation }); // the ID alone: sign in for the code
+    return null;
+  }
+  try {
+    const github = await api<GitHubState>(`/teams/${pending.team}/github`, { method: "POST", body: { code, installation_id: installation || undefined } });
+    if (github.connected) return { ok: true, text: "GitHub is connected. Going back to Template and rules…" };
+    if (github.choices?.length) return { pending: next, choices: github.choices };
+    goToGitHub(pending.install, next); // not installed where they can see it: install it, and GitHub sends them back
+    return null;
+  } catch (e) {
+    return { ok: false, text: (e as Error).message };
+  }
+}
+
 function Connecting() {
   const query = useSearchParams();
+  const router = useRouter();
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [choose, setChoose] = useState<{ pending: Omit<Pending, "state">; choices: Choice[] } | null>(null);
 
   useEffect(() => {
-    const pending = JSON.parse(sessionStorage.getItem(PENDING) ?? "null") as Pending | null;
-    sessionStorage.removeItem(PENDING); // used once
-    const installation = Number(query.get("installation_id")) || pending?.installation;
-    const code = query.get("code") ?? "";
-    const state = query.get("state");
+    const key = query.toString();
+    if (!attempts.has(key)) attempts.set(key, attempt(new URLSearchParams(key)));
     let stale = false;
-    // only a connection started from this browser's Template page, so a link from someone else connects nothing
-    // a code needs this tab's state back; GitHub's ID alone only leads on to signing in, which brings a new state
-    if (!pending || (code && state !== pending.state) || (!code && !installation)) {
-      queueMicrotask(() => !stale && setResult({ ok: false, text: "Nothing was connected. Start again with Connect GitHub on Template and rules." }));
-    } else if (!code) {
-      goToGitHub(pending.authorize, { team: pending.team, authorize: pending.authorize, installation }); // the ID alone: sign in for the code
-    } else {
-      api<GitHubState>(`/teams/${pending.team}/github`, { method: "POST", body: { code, installation_id: installation || undefined } })
-        .then((github) => !stale && setResult({ ok: true, text: github.repos?.length ? `GitHub is connected. ZeeNote can read ${github.repos.join(", ")}.` : "GitHub is connected." }))
-        .catch((e) => !stale && setResult({ ok: false, text: e.message }));
-    }
+    attempts.get(key)!.then((outcome) => {
+      if (stale || !outcome) return;
+      if ("choices" in outcome) return setChoose(outcome);
+      setResult(outcome);
+      if (outcome.ok) router.replace("/templates"); // the card there shows the team's repos
+    });
     return () => {
       stale = true;
     };
-  }, [query]);
+  }, [query, router]);
 
   return (
     <>
       <PageHead title="Connect GitHub" />
       <main className="content" style={{ maxWidth: 640 }}>
-        {!result && <div className="empty"><Spinner />Connecting to GitHub…</div>}
+        {!result && !choose && <div className="empty"><Spinner />Connecting to GitHub…</div>}
+        {choose && (
+          <div className="stack">
+            <p>ZeeNote&apos;s app is on more than one of your GitHub accounts. Which one has this team&apos;s repos?</p>
+            <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+              {/* signing in again brings a new code for the one chosen */}
+              {choose.choices.map((choice) => (
+                <button key={choice.id} type="button" className="btn" onClick={() => goToGitHub(choose.pending.authorize, { ...choose.pending, installation: choice.id })}>{choice.account || `Install ${choice.id}`}</button>
+              ))}
+            </div>
+          </div>
+        )}
         {result && (
           <div className="stack">
             <p className={`notice ${result.ok ? "" : "bad"}`} role={result.ok ? "status" : "alert"}>{result.text}</p>

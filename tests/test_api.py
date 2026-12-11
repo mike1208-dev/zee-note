@@ -252,6 +252,17 @@ def test_write_uses_and_keeps_my_settings(client, no_ai):
     assert wrong.status_code == 422 and "repo link" in wrong.json()["detail"]
 
 
+def test_settings_are_kept_as_they_change(client):
+    mike = sign_in(client, "mike")
+    cova = team_id(client, mike, "Cova Team")
+    changed = {"first_section": "Weekend", "done_hours": 6, "plan_hours": None, "reviewer": "@Mina", "repo": "https://github.com/acme/web/", "greeting": "Hi.\nAll"}
+    assert client.put(f"/api/teams/{cova}/settings", headers=mike, json=changed).status_code == 200
+    kept = client.get(f"/api/teams/{cova}/settings", headers=mike).json()  # as after a reload, before any report
+    assert (kept["first_section"], kept["done_hours"], kept["reviewer"], kept["repo"], kept["greeting"]) == ("Weekend", 6, "Mina", "https://github.com/acme/web", "Hi. All")
+    assert client.put(f"/api/teams/{cova}/settings", headers=mike, json={**changed, "repo": "github.com/acme"}).status_code == 422
+    assert client.put(f"/api/teams/{cova}/settings", headers=sign_in(client, "paul"), json=changed).status_code in (403, 404)
+
+
 def test_answers_join_the_notes(client, no_ai):
     mike = sign_in(client, "mike")
     body = {"team_id": team_id(client, mike, "Cova Team"), "notes": "fixed the login page \n", "day": DAY, "check_ai": False,
@@ -734,22 +745,25 @@ def test_a_manager_connects_the_team_to_github(client, monkeypatch):
     body = {"code": "abc", "installation_id": 7}
     assert client.post(f"/api/teams/{cova}/github", headers=illia, json=body).status_code == 503  # GitHub isn't set up
     monkeypatch.setattr(main.github, "configured", lambda: True)
-    monkeypatch.setattr(main.github, "repos", lambda installation: ["acme/app"])
-    seen = {"abc": {7: True}, "two": {7: True, 9: True}, "none": {}, "bad": None, "member": {7: False}}
+    monkeypatch.setattr(main.github, "repos", lambda installation, fresh=False: ["acme/app"])
+    mine, acme = {"account": "mike", "every": True}, {"account": "acme", "every": True}
+    seen = {"abc": {7: mine}, "two": {7: mine, 9: acme}, "none": {}, "bad": None, "member": {7: {**mine, "every": False}}}
     monkeypatch.setattr(main.github, "installations_seen", lambda code: seen[code])
     assert client.post(f"/api/teams/{cova}/github", headers=mike, json=body).status_code == 403  # members don't
     assert client.post(f"/api/teams/{cova}/github", headers=illia, json={**body, "installation_id": 8}).status_code == 403  # not theirs
     assert client.post(f"/api/teams/{cova}/github", headers=illia, json={"code": "bad"}).status_code == 502  # GitHub failed
     assert client.post(f"/api/teams/{cova}/github", headers=illia, json={**body, "code": "member"}).status_code == 403  # repos they can't open
-    assert client.post(f"/api/teams/{cova}/github", headers=illia, json={"code": "none"}).status_code == 409  # nothing installed
-    assert client.post(f"/api/teams/{cova}/github", headers=illia, json={"code": "two"}).status_code == 409  # which one isn't known
+    nothing = client.post(f"/api/teams/{cova}/github", headers=illia, json={"code": "none"}).json()  # nothing installed: install it
+    assert (nothing["connected"], nothing["choices"]) == (False, [])
+    two = client.post(f"/api/teams/{cova}/github", headers=illia, json={"code": "two"}).json()  # which one isn't known: they choose
+    assert (two["connected"], two["choices"]) == (False, [{"id": 7, "account": "mike"}, {"id": 9, "account": "acme"}])
     assert client.post(f"/api/teams/{cova}/github", headers=illia, json={"code": "two", "installation_id": 9}).status_code == 200
     assert client.post(f"/api/teams/{cova}/github", headers=illia, json={"code": "abc"}).json()["repos"] == ["acme/app"]  # signed in: their one install
     with db.connect(client.app.state.database_url) as conn:
         assert conn.execute("select github_installation from teams where id = %s", (cova,)).fetchone()["github_installation"] == 7
-    assert client.post(f"/api/teams/{cova}/github", headers=illia, json=body).json()["repos"] == ["acme/app"]
-    assert client.get(f"/api/teams/{cova}/github", headers=mike).json()["connected"]
-    assert client.get(f"/api/teams/{cova}/github", headers=sign_in(client, "paul")).status_code == 404  # another company's team
+    assert client.get(f"/api/teams/{cova}/github", headers=mike).json()["repos"] == ["acme/app"]  # the whole team writes with it
+    assert client.get(f"/api/teams/{cova}/github", headers=sign_in(client, "paul")).status_code in (403, 404)  # another company's team
+    assert client.delete(f"/api/teams/{cova}/github", headers=mike).status_code == 403
     assert client.delete(f"/api/teams/{cova}/github", headers=illia).json()["connected"] is False
 
 

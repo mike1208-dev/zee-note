@@ -6,6 +6,7 @@ import { api, STOPPED, type Ask, type Checked, type GitHubState, type Layout, ty
 import { copyReport } from "@/lib/copy";
 import { draftKey, loadDraft, removeDraft, saveDraft, today } from "@/lib/drafts";
 import { useSession } from "@/lib/session";
+import { repoLink } from "@/lib/github";
 import { BY_ITEM, Questions, answersAsNotes, answersTo, doneStatusesOf, skipId, titlesOf, withoutSkipped } from "@/components/Questions";
 import { RuleList } from "@/components/RuleList";
 import { Waiting, WaitingLine } from "@/components/Waiting";
@@ -60,6 +61,11 @@ function withEarlierRules(result: Written, earlier: Written): Written {
   return { ...result, rules, summary, points, asks };
 }
 
+// The repo links a GitHub connection reads, or none without one
+function linksOf(github: GitHubState | null) {
+  return github?.connected ? (github.repos ?? []).map(repoLink) : [];
+}
+
 export default function WritePage() {
   const { me, team } = useSession();
   const [notes, setNotes] = useState("");
@@ -67,7 +73,8 @@ export default function WritePage() {
   const [firstSection, setFirstSection] = useState<"Yesterday" | "Weekend">("Yesterday");
   const [hours, setHours] = useState<[string, string]>(["", ""]);
   const [mine, setMine] = useState({ reviewer: "", repo: "", greeting: "" });
-  const [teamRepos, setTeamRepos] = useState<string[]>([]); // the repos the team's GitHub connection reads
+  const [github, setGitHub] = useState<GitHubState | null>(null); // the team's GitHub connection, made on Template and rules
+  const [settingsOf, setSettingsOf] = useState<number | null>(null); // the team whose settings are on screen
   const [busy, setBusy] = useState<"" | "checking" | "writing">("");
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState("");
@@ -102,18 +109,19 @@ export default function WritePage() {
   useEffect(() => {
     if (!team) return;
     let stale = false; // another team chosen before the reply came
-    // with the team connected to GitHub, its repos are offered for the link, and the only one fills an empty link
-    setTeamRepos([]);
-    const repos = api<GitHubState>(`/teams/${team.id}/github`)
-      .then((github) => (github.connected ? (github.repos ?? []).map((repo) => `https://github.com/${repo}`) : []))
-      .catch(() => []);
-    Promise.all([api<MySettings>(`/teams/${team.id}/settings`), repos])
+    // with GitHub connected, the link is one of the repos the connection reads: the one used last, or the first
+    setGitHub(null);
+    setSettingsOf(null);
+    const connection = api<GitHubState>(`/teams/${team.id}/github`).catch(() => null);
+    Promise.all([api<MySettings>(`/teams/${team.id}/settings`), connection])
       .then(([data, found]) => {
         if (stale) return;
+        const links = linksOf(found);
         setFirstSection(data.first_section);
         setHours([data.done_hours?.toString() ?? "", data.plan_hours?.toString() ?? ""]);
-        setMine({ reviewer: data.reviewer, repo: data.repo || (found.length === 1 ? found[0] : ""), greeting: data.greeting });
-        setTeamRepos(found);
+        setMine({ reviewer: data.reviewer, repo: links.length && !links.includes(data.repo) ? links[0] : data.repo, greeting: data.greeting });
+        setGitHub(found);
+        setSettingsOf(team.id);
       })
       .catch((e) => !stale && setError(e.message));
     setLayout(null);
@@ -137,6 +145,17 @@ export default function WritePage() {
       stale = true;
     };
   }, [team, me.email]);
+
+  // The settings are kept as they change, so a reload shows them before a report is written. Only the team's own, once
+  // they're on screen, and not while a link is half typed
+  useEffect(() => {
+    if (!team || settingsOf !== team.id || (mine.repo.trim() && !REPO.test(mine.repo.trim()))) return;
+    const number = (value: string) => (value === "" ? null : Number(value));
+    const wait = setTimeout(() => {
+      api(`/teams/${team.id}/settings`, { method: "PUT", body: { first_section: firstSection, done_hours: number(hours[0]), plan_hours: number(hours[1]), ...mine } }).catch(() => {});
+    }, 600);
+    return () => clearTimeout(wait);
+  }, [team, settingsOf, firstSection, hours, mine]);
 
   // Saved only once the team's own draft is shown, so one team's work is never kept as another's. An empty page keeps none
   useEffect(() => {
@@ -191,6 +210,8 @@ export default function WritePage() {
   }
 
   const clear = (name: Field) => problems[name] && setProblems({ ...problems, [name]: "" });
+  const links = linksOf(github);
+
   const field = (name: Field) => ({ id: `field-${name}`, "aria-invalid": Boolean(problems[name]), "aria-describedby": problems[name] ? `problem-${name}` : undefined });
   const problem = (name: Field) => problems[name] && <span id={`problem-${name}`} className="field-problem">{problems[name]}</span>;
 
@@ -635,12 +656,21 @@ export default function WritePage() {
                 ))}
               </div>
             )}
-            <label>
-              <span>GitHub repo link{usesLinks ? "" : " (optional)"}</span>
-              <input {...field("repo")} list="team-repos" value={mine.repo} onChange={(event) => { setMine({ ...mine, repo: event.target.value }); clear("repo"); }} placeholder="https://github.com/acme/app" disabled={writing} />
-              <datalist id="team-repos">{teamRepos.map((repo) => <option key={repo} value={repo} />)}</datalist>
+            <div className="stack" style={{ gap: 6 }}>
+              <span id="repo-link" style={{ fontSize: 13, fontWeight: 500 }}>GitHub repo link{usesLinks ? "" : " (optional)"}</span>
+              {links.length === 1 ? (
+                // from the team's GitHub connection: a manager changes it on Template and rules
+                <input {...field("repo")} aria-labelledby="repo-link" value={links[0]} readOnly title="From the team's GitHub connection." />
+              ) : links.length ? (
+                <Select id="field-repo" labelledBy="repo-link" value={mine.repo} onChange={(value) => { setMine({ ...mine, repo: value }); clear("repo"); }} disabled={writing}
+                  options={links.map((link) => ({ value: link, label: link.replace("https://github.com/", "") }))} />
+              ) : (
+                <input {...field("repo")} aria-labelledby="repo-link" value={mine.repo} onChange={(event) => { setMine({ ...mine, repo: event.target.value }); clear("repo"); }} placeholder="https://github.com/acme/app" disabled={writing} />
+              )}
               {problem("repo")}
-            </label>
+              {links.length > 0 && <span className="faint small">From the team&apos;s GitHub connection.</span>}
+              {github?.connected && !links.length && <span className="faint small">{github.repos === null ? "GitHub didn't answer, so type the link for now." : "The team's GitHub connection reads no repo yet."}</span>}
+            </div>
             {usesGreeting && (
               <label>
                 <span>Greeting</span>

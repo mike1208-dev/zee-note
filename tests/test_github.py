@@ -82,6 +82,7 @@ def app_key(monkeypatch):
         monkeypatch.setenv(name, value)
     monkeypatch.setenv("GITHUB_APP_PRIVATE_KEY", pem.replace("\n", "\\n"))  # on one line, as in .env
     monkeypatch.setattr(github, "_tokens", {})
+    monkeypatch.setattr(github, "_repos", {})
     return key
 
 
@@ -131,7 +132,7 @@ def test_the_code_shows_the_installations_the_person_can_see(app_key, monkeypatc
         if request.url.path == "/login/oauth/access_token":
             return httpx.Response(200, json={"access_token": "user-token"})
         if request.url.path == "/user/installations":
-            return httpx.Response(200, json={"installations": [{"id": 7}, {"id": 9}]})
+            return httpx.Response(200, json={"installations": [{"id": 7, "account": {"login": "mike"}}, {"id": 9, "account": {"login": "acme"}}]})
         if request.url.path == "/user/installations/9/repositories":
             return httpx.Response(200, json={"total_count": 1})  # an organization member who can open one of its repos
         if request.url.path.startswith("/user/installations/"):
@@ -139,7 +140,7 @@ def test_the_code_shows_the_installations_the_person_can_see(app_key, monkeypatc
         return httpx.Response(200, json={"total_count": 3})  # what the app itself reads
 
     fake_github(monkeypatch, answer)
-    assert github.installations_seen("code") == {7: True, 9: False}
+    assert github.installations_seen("code") == {7: {"account": "mike", "every": True}, 9: {"account": "acme", "every": False}}
 
 
 def test_a_bad_code_or_a_failure_shows_no_installations(app_key, monkeypatch):
@@ -147,3 +148,18 @@ def test_a_bad_code_or_a_failure_shows_no_installations(app_key, monkeypatch):
     assert github.installations_seen("old") is None
     fake_github(monkeypatch, lambda request: httpx.Response(502))
     assert github.installations_seen("code") is None
+
+
+def test_the_repos_are_kept_and_used_while_github_doesnt_answer(app_key, monkeypatch):
+    answers = [httpx.Response(200, json={"repositories": [{"full_name": "acme/web"}, {"full_name": "acme/app"}]})]
+    sent = fake_github(monkeypatch, lambda request: answers[0])
+    assert github.repos(7) == ["acme/app", "acme/web"]
+    answers[0] = httpx.Response(502)
+    assert github.repos(7) == ["acme/app", "acme/web"]  # kept: GitHub isn't asked again so soon
+    asked = len(sent)
+    monkeypatch.setattr(github, "REPOS_FOR", 0)
+    assert github.repos(7) == ["acme/app", "acme/web"] and len(sent) > asked  # asked again, failed: the last ones known
+    assert github.repos(8) is None  # never known
+    monkeypatch.setattr(github, "REPOS_FOR", 600)
+    answers[0] = httpx.Response(200, json={"repositories": [{"full_name": "acme/new"}]})
+    assert github.repos(7) == ["acme/app", "acme/web"] and github.repos(7, fresh=True) == ["acme/new"]  # chosen just now on GitHub

@@ -11,6 +11,7 @@ Everything here fails quietly to None: without GitHub, the writer checks the not
 
 import base64
 import json
+import logging
 import os
 import re
 import time
@@ -20,6 +21,8 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding
 
 from checker.github import Facts, from_graphql
+
+log = logging.getLogger("uvicorn.error")  # in the API's own output; never a code, key or token
 
 API = "https://api.github.com"
 TIMEOUT = 8  # seconds: a slow GitHub mustn't hold the report up for long
@@ -67,7 +70,10 @@ _tokens: dict[int, tuple[str, float]] = {}  # installation -> (token, when it st
 
 
 def _client() -> httpx.Client:
-    return httpx.Client(base_url=API, timeout=TIMEOUT, headers={"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"})
+    # one more try when the connection itself fails, as a busy network or a VPN sometimes makes it
+    return httpx.Client(
+        base_url=API, timeout=TIMEOUT, transport=httpx.HTTPTransport(retries=1), headers={"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+    )
 
 
 def installation_token(installation: int) -> str:
@@ -82,17 +88,28 @@ def installation_token(installation: int) -> str:
     return token
 
 
-def repos(installation: int) -> list[str] | None:
+_repos: dict[int, tuple[list[str], float]] = {}  # installation -> (its repos, when GitHub said so), kept in memory
+REPOS_FOR = 120  # seconds: Write report asks each time it opens; short, so repos chosen on GitHub show soon
+
+
+def repos(installation: int, fresh: bool = False) -> list[str] | None:
     """
-    The repos the installation may read, such as ["acme/app"], or None when GitHub doesn't answer.
+    The repos the installation may read, such as ["acme/app"], or None when GitHub doesn't answer and they were never
+    known. Kept for two minutes, and the last ones known are used while GitHub doesn't answer. fresh: asked again now,
+    as on Template and rules, where repos were just chosen on GitHub.
     """
+    known, when = _repos.get(installation, (None, 0))
+    if known is not None and not fresh and time.time() - when < REPOS_FOR:
+        return known
     try:
         with _client() as http:
             reply = http.get("/installation/repositories", params={"per_page": 100}, headers={"Authorization": f"Bearer {installation_token(installation)}"})
         reply.raise_for_status()
-        return sorted(repo["full_name"] for repo in reply.json().get("repositories", []))
+        found = sorted(repo["full_name"] for repo in reply.json().get("repositories", []))
     except (httpx.HTTPError, KeyError, ValueError):
-        return None
+        return known
+    _repos[installation] = (found, time.time())
+    return found
 
 
 def authorize_url() -> str:
@@ -103,11 +120,12 @@ def authorize_url() -> str:
     return f"https://github.com/login/oauth/authorize?client_id={settings()['client_id']}" if configured() else ""
 
 
-def installations_seen(code: str) -> dict[int, bool] | None:
+def installations_seen(code: str) -> dict[int, dict] | None:
     """
-    The App's installations the person can see, each with whether they can open every repo it reads. GitHub sends the
+    The App's installations the person can see, each with its account ("acme") and whether they can open every repo it
+    reads ("every"). GitHub sends the
     code with them after the install or the sign-in; it's traded for their token, used once and never kept. So no one
-    can connect a team to an installation that isn't theirs by sending its number, and an organization member can't
+    can connect to an installation that isn't theirs by sending its number, and an organization member can't
     connect one that reads repos they can't open. None when GitHub fails or the code isn't good.
     """
     try:
@@ -120,18 +138,22 @@ def installations_seen(code: str) -> dict[int, bool] | None:
             reply.raise_for_status()
             token = reply.json().get("access_token")
             if not token:
+                log.warning("GitHub: the sign-in code was refused (%s)", reply.json().get("error", "no token"))
                 return None
             seen = http.get("/user/installations", params={"per_page": 100}, headers={"Authorization": f"Bearer {token}"})
             seen.raise_for_status()
             found = {}
-            for installation in [item["id"] for item in seen.json().get("installations", []) if isinstance(item.get("id"), int)][:10]:
+            for item in [item for item in seen.json().get("installations", []) if isinstance(item.get("id"), int)][:10]:
+                installation = item["id"]
                 theirs = http.get(f"/user/installations/{installation}/repositories", params={"per_page": 1}, headers={"Authorization": f"Bearer {token}"})
                 every = http.get("/installation/repositories", params={"per_page": 1}, headers={"Authorization": f"Bearer {installation_token(installation)}"})
                 theirs.raise_for_status()
                 every.raise_for_status()
-                found[installation] = theirs.json()["total_count"] >= every.json()["total_count"]
+                found[installation] = {"account": (item.get("account") or {}).get("login", ""), "every": theirs.json()["total_count"] >= every.json()["total_count"]}
+        log.info("GitHub: the person can see %s", {key: value["account"] for key, value in found.items()} or "no installation")
         return found
-    except (httpx.HTTPError, ValueError, KeyError):
+    except (httpx.HTTPError, ValueError, KeyError) as e:
+        log.warning("GitHub: checking the sign-in failed: %s %s", type(e).__name__, str(e)[:120])
         return None
 
 

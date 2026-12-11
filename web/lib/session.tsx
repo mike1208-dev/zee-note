@@ -106,7 +106,8 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
 
   // a page this role doesn't have, such as an owner on Write report, goes to the role's first page
   const pages = me ? pagesOf(me) : [];
-  const allowed = pages.some((page) => path.startsWith(page.href));
+  // /github: where GitHub sends a manager back after connecting a team; not in the menu, but theirs to open
+  const allowed = pages.some((page) => path.startsWith(page.href)) || (path.startsWith("/github") && pages.some((page) => page.href === "/templates"));
   const firstPage = pages[0]?.href ?? "/login";
   useEffect(() => {
     if (me && !allowed) router.replace(firstPage);
