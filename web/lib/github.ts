@@ -5,6 +5,9 @@
 export const PENDING = "zeenote-github";
 export type Pending = { team: number; state: string; authorize: string; install: string; api: string; back: string; installation?: number };
 export const BACK_TO: Record<string, string> = { "/write": "Write report" };
+// Set on the way back from GitHub, where repos may have just changed: the page there asks GitHub again, not the API's
+// list of the last two minutes
+export const FRESH = "zeenote-github-fresh";
 
 // Opens GitHub's page, with a new state that the way back must bring
 export function goToGitHub(page: string, pending: Omit<Pending, "state">) {

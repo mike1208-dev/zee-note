@@ -68,4 +68,4 @@ says otherwise).
   report goes to the AI service to check its rules. So a private repo's PR and issue titles go there too, and a title
   someone else wrote can sway those rule checks. They're only advice; the checks in code aren't affected. If GitHub
   doesn't answer within 8 seconds, the report is written without it.
-- GitHub: a person connects only if they can open every repo the app reads on that account, as the app reads them all.
+- GitHub: a person's reports read only the repos they could open on GitHub when they connected; Change repos keeps the new ones.

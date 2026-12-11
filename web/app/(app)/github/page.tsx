@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import { api, type GitHubState } from "@/lib/api";
-import { BACK_TO, PENDING, goToGitHub, type Pending } from "@/lib/github";
+import { BACK_TO, FRESH, PENDING, goToGitHub, type Pending } from "@/lib/github";
 import { PageHead } from "@/components/Shell";
 import { Spinner } from "@/components/Spinner";
 
@@ -33,8 +33,13 @@ async function attempt(query: URLSearchParams): Promise<Outcome> {
   const installation = Number(query.get("installation_id")) || pending?.installation;
   const code = query.get("code") ?? "";
   const state = query.get("state");
-  // back from changing the app's repos on GitHub: nothing to connect, and Write report reads the repos again
-  if (!pending && query.get("setup_action") === "update") return { ok: true, text: "Your repo choice is saved on GitHub. Going back to Write report…", back: "/write" };
+  // back from changing the app's repos on GitHub: Write report reads the repos again. Started with Change repos, they
+  // sign in again, so the repos they can open are kept anew
+  if (query.get("setup_action") === "update") {
+    if (!pending || !installation) return { ok: true, text: "Your repo choice is saved on GitHub. Going back to Write report…", back: "/write" };
+    goToGitHub(pending.authorize, { team: pending.team, authorize: pending.authorize, install: pending.install, api: pending.api, back: pending.back, installation });
+    return null;
+  }
   // only a connection started on this browser's Write report, so a link from someone else connects nothing
   // a code needs this tab's state back; GitHub's ID alone only leads on to signing in, which brings a new state
   if (!pending || (code && state !== pending.state) || (!code && !installation)) {
@@ -70,7 +75,10 @@ function Connecting() {
       if (stale || !outcome) return;
       if ("choices" in outcome) return setChoose(outcome);
       setResult(outcome);
-      if (outcome.ok) router.replace(outcome.back); // the repo link is filled in there, or the card shows the repos
+      if (outcome.ok) {
+        sessionStorage.setItem(FRESH, "1");
+        router.replace(outcome.back);
+      } // the repo link is filled in there, or the card shows the repos
     });
     return () => {
       stale = true;

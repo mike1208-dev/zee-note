@@ -745,18 +745,22 @@ def test_each_person_connects_their_own_github(client, monkeypatch):
     body = {"code": "abc", "installation_id": 7}
     assert client.post(f"/api/teams/{cova}/github", headers=mike, json=body).status_code == 503  # GitHub isn't set up
     monkeypatch.setattr(main.github, "configured", lambda: True)
-    monkeypatch.setattr(main.github, "repos", lambda installation, fresh=False: {7: ["mike/app"], 9: ["acme/app"]}[installation])
-    mine, acme = {"account": "mike", "every": True}, {"account": "acme", "every": True}
-    seen = {"abc": {7: mine}, "two": {7: mine, 9: acme}, "none": {}, "bad": None, "member": {7: {**mine, "every": False}}}
-    monkeypatch.setattr(main.github, "installations_seen", lambda code: seen[code])
+    monkeypatch.setattr(main.github, "repos", lambda installation, fresh=False: {7: ["mike/app"], 9: ["acme/app", "acme/secret"]}[installation])
+    mine, acme = {"account": "mike"}, {"account": "acme"}
+
+    def installations_seen(code, chosen=None):
+        seen = {"abc": {7: mine}, "two": {7: mine, 9: acme}, "none": {}, "bad": None}[code]
+        target = chosen if seen and chosen in seen else next(iter(seen)) if seen and not chosen and len(seen) == 1 else None
+        return seen and {key: {**value, "repos": {7: ["mike/app"], 9: ["acme/app"]}[key]} if key == target else value for key, value in seen.items()}
+
+    monkeypatch.setattr(main.github, "installations_seen", installations_seen)
     assert client.post(f"/api/teams/{cova}/github", headers=mike, json={**body, "installation_id": 8}).status_code == 403  # not theirs
     assert client.post(f"/api/teams/{cova}/github", headers=mike, json={"code": "bad"}).status_code == 502  # GitHub failed
-    assert client.post(f"/api/teams/{cova}/github", headers=mike, json={**body, "code": "member"}).status_code == 403  # repos they can't open
     nothing = client.post(f"/api/teams/{cova}/github", headers=mike, json={"code": "none"}).json()  # nothing installed: install it
     assert (nothing["connected"], nothing["choices"]) == (False, [])
     two = client.post(f"/api/teams/{cova}/github", headers=mike, json={"code": "two"}).json()  # which one isn't known: they choose
     assert (two["connected"], two["choices"]) == (False, [{"id": 7, "account": "mike"}, {"id": 9, "account": "acme"}])
-    assert client.post(f"/api/teams/{cova}/github", headers=mike, json={"code": "two", "installation_id": 9}).json()["repos"] == ["acme/app"]
+    assert client.post(f"/api/teams/{cova}/github", headers=mike, json={"code": "two", "installation_id": 9}).json()["repos"] == ["acme/app"]  # not one they can't open
     assert client.post(f"/api/teams/{cova}/github", headers=mike, json={"code": "abc"}).json()["repos"] == ["mike/app"]  # signed in: their one install
     assert client.get(f"/api/teams/{cova}/github", headers=mike).json()["connected"]
     assert client.get(f"/api/teams/{cova}/github", headers=illia).json()["connected"] is False  # only Mike's
@@ -779,8 +783,12 @@ def test_writing_looks_up_the_notes_numbers_on_github(client, no_ai, monkeypatch
     body = {"team_id": cova, "notes": "pr 102 merged, issue 95 done, 8 hours", "day": DAY, "check_ai": False, "repo": "https://github.com/acme/app"}
     assert client.post("/api/reports/write", headers=mike, json=body).json()["github"] is False  # not connected: not asked
     with db.connect(client.app.state.database_url) as conn:
-        conn.execute("insert into github_links (email, team_id, installation) values (%s, %s, 7)", (dict(db.USERS)["Mike"][0], cova))
-    assert client.post("/api/reports/write", headers=mike, json={**body, "titles": {"issue-96": "Fix it"}}).json()["github"] is True
-    assert asked_for == [(7, "acme/app", ["102", "95", "96"])]  # the numbers, not the hours
+        conn.execute("insert into github_links (email, team_id, installation, repos) values (%s, %s, 7, '{acme/app}')", (dict(db.USERS)["Mike"][0], cova))
+    notes = "pr 102 merged, 103 too. issue 95 done, 8 hours. Same as https://github.com/other/app/pull/104"
+    assert client.post("/api/reports/write", headers=mike, json={**body, "notes": notes, "titles": {"issue-96": "Fix it"}}).json()["github"] is True
+    assert sorted(asked_for[0][2]) == ["102", "103", "95", "96"]  # the numbers and the list's next one, not the hours or another repo's
+    assert asked_for[0][:2] == (7, "acme/app")
+    client.post("/api/reports/write", headers=mike, json={**body, "repo": "https://github.com/acme/secret"})
+    assert len(asked_for) == 1  # a repo they couldn't open when they connected
     client.post("/api/reports/write", headers=mike, json={**body, "repo": ""})
     assert len(asked_for) == 1  # no repo, nothing to look up

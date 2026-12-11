@@ -51,6 +51,28 @@ def test_the_notes_status_stays_and_github_only_fills_a_missing_one():
     assert draft.done[0].ref_statuses == {"PR #102": "In review"}  # yesterday it was in review, as the notes say
 
 
+def test_a_pr_changes_were_asked_for_on_is_in_review():
+    answer = {"done": [{"task": "Fixed the booking date", "issue": "95", "refs": [{"ref": "PR #102", "status": ""}]}], "plans": [{"task": "Write the tests"}]}
+    notes = "yesterday: issue 95 fixed the booking date, pr 102\ntoday: write the tests\nno blockers"
+    draft = write(notes, answer, {"95": Found("issue", "Booking date", "Open"), "102": Found("pr", "Booking date", "Changes requested", ["95"])})
+    assert draft.done[0].ref_statuses == {"PR #102": "In review"}  # a report's word, not GitHub's
+
+
+def test_a_reviewed_pr_doesnt_give_its_issue():
+    answer = {"done": [{"task": "Reviewed Dan's booking fix", "refs": [{"ref": "PR #102", "status": "Approved"}]}], "plans": [{"task": "Write the tests"}]}
+    notes = "yesterday: reviewed pr 102, dan's booking fix\ntoday: write the tests\nno blockers"
+    draft = write(notes, answer, {"102": Found("pr", "Booking date", "In review", ["95"])})
+    assert draft.done[0].issue == ""  # someone else's work: its issue isn't the person's
+
+
+def test_a_link_to_another_repo_isnt_looked_up_in_this_one():
+    answer = {"done": [{"task": "", "refs": [{"ref": "https://github.com/other/app/pull/140", "status": ""}]}], "plans": [{"task": "Write the tests"}]}
+    notes = "yesterday: https://github.com/other/app/pull/140\ntoday: write the tests\nno blockers"
+    facts = {"140": Found("pr", "Something else in this repo", "Merged", ["131"])}
+    draft = write(notes, answer, facts, repo="acme/app")
+    assert (draft.done[0].issue, draft.done[0].task) == ("", "")  # #140 here is another PR
+
+
 def test_an_issue_closed_on_github_is_done():
     answer = {"done": [{"task": "Fixed the booking date", "issue": "95", "status": ""}], "plans": [{"task": "Write the tests"}]}
     notes = "yesterday: issue 95 fixed the booking date\ntoday: write the tests\nno blockers"
@@ -173,14 +195,14 @@ def test_the_code_shows_the_installations_the_person_can_see(app_key, monkeypatc
             return httpx.Response(200, json={"access_token": "user-token"})
         if request.url.path == "/user/installations":
             return httpx.Response(200, json={"installations": [{"id": 7, "account": {"login": "mike"}}, {"id": 9, "account": {"login": "acme"}}]})
-        if request.url.path == "/user/installations/9/repositories":
-            return httpx.Response(200, json={"total_count": 1})  # an organization member who can open one of its repos
-        if request.url.path.startswith("/user/installations/"):
-            return httpx.Response(200, json={"total_count": 3})
-        return httpx.Response(200, json={"total_count": 3})  # what the app itself reads
+        if request.url.path == "/user/installations/9/repositories":  # an organization member who can open one of its repos
+            return httpx.Response(200, json={"repositories": [{"full_name": "acme/web"}]})
+        return httpx.Response(404)
 
-    fake_github(monkeypatch, answer)
-    assert github.installations_seen("code") == {7: {"account": "mike", "every": True}, 9: {"account": "acme", "every": False}}
+    sent = fake_github(monkeypatch, answer)
+    assert github.installations_seen("code") == {7: {"account": "mike"}, 9: {"account": "acme"}}  # several, none chosen: no repos asked for
+    assert github.installations_seen("code", 9) == {7: {"account": "mike"}, 9: {"account": "acme", "repos": ["acme/web"]}}
+    assert all("/installation/" not in str(request.url) for request in sent)  # not the app's own list: only theirs
 
 
 def test_a_bad_code_or_a_failure_shows_no_installations(app_key, monkeypatch):

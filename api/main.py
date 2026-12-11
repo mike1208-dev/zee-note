@@ -38,6 +38,13 @@ from checker.validation import validate_style  # noqa: E402
 from checker.writer import GREETING, LONG_DAY_WARNING, UNUSED_RULES, Draft, Layout, Settings, Task, WriterError, extract, render, rules_for_layout, settings_questions, unknown_terms  # noqa: E402
 
 REPO = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+")
+
+
+def other_repos(name: str) -> re.Pattern:
+    """Links to GitHub repos other than this one ("acme/app"), whose PR and issue numbers aren't its own."""
+    return re.compile(rf"(?:https?://)?github\.com/(?!{re.escape(name)}(?:[/#?\s]|$))\S+", re.IGNORECASE)
+
+
 SESSION_DAYS = 14  # a sign-in lasts this long
 REPORT_DAYS = 14  # the newest days with reports that Team reports offers as buttons
 # "3 rules not checked. …" from points_to_check (checker/points.py): rules that didn't fail, only couldn't be checked
@@ -610,19 +617,31 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
         with app.state.pool.connection() as conn:
             in_team(conn, user, body.team_id)
             data = template(conn, body.team_id)
-            installation = my_github(conn, user, body.team_id)
+            link = my_github(conn, user, body.team_id)
         mine = body.kept()
         repo, reviewer = mine["repo"], mine["reviewer"]
         settings = Settings(body.day, reviewer, body.first_section, body.done_hours, body.plan_hours, repo, body.greeting or GREETING)
         notes = "\n".join([body.notes.rstrip(), *[answer.strip() for answer in body.answers if answer.strip()]])
         # the PRs and issues of the notes and answers, from the team's GitHub, while no connection is held
-        facts = None
-        if installation and repo and github.configured():
-            text = "\n".join([notes, *body.titles, *body.done_statuses, *body.issues, *body.issues.values()])
-            facts = github.lookup(installation, repo.removeprefix("https://github.com/"), [match["number"] for match in statuses.NUMBER.finditer(text)])
+        facts, name = None, repo.removeprefix("https://github.com/")
+        if link and name.lower() in {known.lower() for known in link["repos"]} and github.configured():
+            # not the numbers in links to other repos; "PR 101, 102" gives both
+            text = other_repos(name).sub(" ", "\n".join([notes, *body.titles, *body.done_statuses, *body.issues, *body.issues.values()]))
+            numbers = list(dict.fromkeys([*statuses.by_number(text), *(match["number"] for match in statuses.NUMBER.finditer(text))]))
+            facts = github.lookup(link["installation"], name, numbers)
         try:
             draft = extract(
-                notes, day=body.day, first_section=body.first_section, titles=body.titles, done_statuses=body.done_statuses, exact=body.exact, issues=body.issues, days=body.days, blockers=body.blockers, github=facts
+                notes,
+                day=body.day,
+                first_section=body.first_section,
+                titles=body.titles,
+                done_statuses=body.done_statuses,
+                exact=body.exact,
+                issues=body.issues,
+                days=body.days,
+                blockers=body.blockers,
+                github=facts,
+                repo=name,
             )
         except WriterError as e:
             raise HTTPException(422, str(e)) from e
@@ -823,18 +842,22 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
 
     # GitHub: each person in a team connects it to the GitHub App's installation on their account or organization, on
     # Write report; their reports then use it. The calls to GitHub are made with no connection held, as with the AI
-    def my_github(conn, user, team_id: int) -> int | None:
-        row = conn.execute("select installation from github_links where email = %s and team_id = %s", (user["email"], team_id)).fetchone()
-        return row["installation"] if row else None
+    def my_github(conn, user, team_id: int) -> dict | None:
+        return conn.execute("select installation, repos from github_links where email = %s and team_id = %s", (user["email"], team_id)).fetchone()
 
-    def github_of(user, team_id: int) -> int | None:
+    def github_of(user, team_id: int) -> dict | None:
         with app.state.pool.connection() as conn:
             if not team_role(conn, user, team_id):
                 raise HTTPException(403, "You aren't in this team.")
             return my_github(conn, user, team_id)
 
-    def github_state(installation: int | None, fresh: bool = False) -> dict:
-        return {"available": github.configured(), "install_url": github.install_url(), "authorize_url": github.authorize_url(), "connected": bool(installation), "repos": github.repos(installation, fresh) if installation and github.configured() else None}
+    def github_state(link: dict | None, fresh: bool = False) -> dict:
+        # the person's repos that the app still reads, or theirs as they were while GitHub doesn't answer
+        repos = None
+        if link and github.configured():
+            now = github.repos(link["installation"], fresh)
+            repos = link["repos"] if now is None else [repo for repo in now if repo in link["repos"]]
+        return {"available": github.configured(), "install_url": github.install_url(), "authorize_url": github.authorize_url(), "connected": bool(link), "repos": repos}
 
     @app.get("/api/teams/{team_id}/github")
     def my_team_github(team_id: int, fresh: bool = False, user=Depends(signed_in_briefly)):
@@ -844,13 +867,14 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
     def connect_github(team_id: int, body: GitHubIn, user=Depends(signed_in_briefly)):
         """
         Saves the installation the GitHub sign-in's code shows is the person's. Or says what the page does next:
-        install the app (no choices) or choose the account (several).
+        install the app (no choices) or choose the account (several). Signing in again after a change of repos on GitHub
+        keeps the repos they can open now.
         """
         github_of(user, team_id)
         github.log.info("GitHub: connecting a person in team %s (installation %s)", team_id, body.installation_id or "not given")
         if not github.configured():
             raise HTTPException(503, "GitHub isn't set up for ZeeNote yet. Ask the person who runs ZeeNote.")
-        seen = github.installations_seen(body.code)
+        seen = github.installations_seen(body.code, body.installation_id)
         if seen is None:
             raise HTTPException(502, "GitHub didn't answer. Try Connect GitHub again.")
         if body.installation_id:
@@ -862,14 +886,14 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
         else:
             # none: the page sends them on to install the app. Several: they choose the account, and sign in again
             return {**github_state(None), "choices": [{"id": key, "account": value["account"]} for key, value in seen.items()]}
-        if not seen[installation]["every"]:
-            raise HTTPException(403, "ZeeNote's app there reads repos you can't open. Ask an owner of the GitHub account to connect it.")
+        link = {"installation": installation, "repos": seen[installation].get("repos", [])}
         with app.state.pool.connection() as conn:
             conn.execute(
-                "insert into github_links (email, team_id, installation) values (%s, %s, %s) on conflict (email, team_id) do update set installation = excluded.installation",
-                (user["email"], team_id, installation),
+                "insert into github_links (email, team_id, installation, repos) values (%s, %s, %s, %s)"
+                " on conflict (email, team_id) do update set installation = excluded.installation, repos = excluded.repos",
+                (user["email"], team_id, installation, link["repos"]),
             )
-        return github_state(installation, fresh=True)
+        return github_state(link, fresh=True)
 
     @app.delete("/api/teams/{team_id}/github")
     def disconnect_github(team_id: int, user=Depends(signed_in_briefly)):

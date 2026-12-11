@@ -120,13 +120,13 @@ def authorize_url() -> str:
     return f"https://github.com/login/oauth/authorize?client_id={settings()['client_id']}" if configured() else ""
 
 
-def installations_seen(code: str) -> dict[int, dict] | None:
+def installations_seen(code: str, chosen: int | None = None) -> dict[int, dict] | None:
     """
-    The App's installations the person can see, each with its account ("acme") and whether they can open every repo it
-    reads ("every"). GitHub sends the
-    code with them after the install or the sign-in; it's traded for their token, used once and never kept. So no one
-    can connect to an installation that isn't theirs by sending its number, and an organization member can't
-    connect one that reads repos they can't open. None when GitHub fails or the code isn't good.
+    The App's installations the person can see, each with its account ("acme"). The one chosen, or the only one, also
+    has "repos": those in it the person can open, such as ["acme/app"], so their reports read only those. GitHub sends
+    the code with them after the install or the sign-in; it's traded for their token, used once and never kept. So no
+    one can connect to an installation that isn't theirs by sending its number, nor read a repo in it they can't open.
+    None when GitHub fails or the code isn't good.
     """
     try:
         with _client() as http:
@@ -140,19 +140,18 @@ def installations_seen(code: str) -> dict[int, dict] | None:
             if not token:
                 log.warning("GitHub: the sign-in code was refused (%s)", reply.json().get("error", "no token"))
                 return None
-            seen = http.get("/user/installations", params={"per_page": 100}, headers={"Authorization": f"Bearer {token}"})
+            mine = {"Authorization": f"Bearer {token}"}
+            seen = http.get("/user/installations", params={"per_page": 100}, headers=mine)
             seen.raise_for_status()
-            found = {}
-            for item in [item for item in seen.json().get("installations", []) if isinstance(item.get("id"), int)][:10]:
-                installation = item["id"]
-                theirs = http.get(f"/user/installations/{installation}/repositories", params={"per_page": 1}, headers={"Authorization": f"Bearer {token}"})
-                every = http.get("/installation/repositories", params={"per_page": 1}, headers={"Authorization": f"Bearer {installation_token(installation)}"})
+            found = {item["id"]: {"account": (item.get("account") or {}).get("login", "")} for item in seen.json().get("installations", []) if isinstance(item.get("id"), int)}
+            target = chosen if chosen in found else next(iter(found)) if not chosen and len(found) == 1 else None
+            if target:
+                theirs = http.get(f"/user/installations/{target}/repositories", params={"per_page": 100}, headers=mine)
                 theirs.raise_for_status()
-                every.raise_for_status()
-                found[installation] = {"account": (item.get("account") or {}).get("login", ""), "every": theirs.json()["total_count"] >= every.json()["total_count"]}
+                found[target]["repos"] = sorted(repo["full_name"] for repo in theirs.json().get("repositories", []))
         log.info("GitHub: the person can see %s", {key: value["account"] for key, value in found.items()} or "no installation")
         return found
-    except (httpx.HTTPError, ValueError, KeyError) as e:
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
         log.warning("GitHub: checking the sign-in failed: %s %s", type(e).__name__, str(e)[:120])
         return None
 

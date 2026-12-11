@@ -6,7 +6,7 @@ import { api, STOPPED, type Ask, type Checked, type GitHubState, type Layout, ty
 import { copyReport } from "@/lib/copy";
 import { draftKey, loadDraft, removeDraft, saveDraft, today } from "@/lib/drafts";
 import { useSession } from "@/lib/session";
-import { goToGitHub, repoLink } from "@/lib/github";
+import { FRESH, goToGitHub, repoLink } from "@/lib/github";
 import { BY_ITEM, Questions, answersAsNotes, answersTo, doneStatusesOf, skipId, titlesOf, withoutSkipped } from "@/components/Questions";
 import { RuleList } from "@/components/RuleList";
 import { Waiting, WaitingLine } from "@/components/Waiting";
@@ -62,7 +62,6 @@ function withEarlierRules(result: Written, earlier: Written): Written {
   return { ...result, rules, summary, points, asks };
 }
 
-// The repo links a GitHub connection reads, or none without one
 // The repo links the person's GitHub connection reads, or none without one
 function linksOf(github: GitHubState | null) {
   return github?.connected ? (github.repos ?? []).map(repoLink) : [];
@@ -118,7 +117,8 @@ export default function WritePage() {
     setGitHubOf(null);
     setSettingsOf(null);
     const settings = api<MySettings>(`/teams/${team.id}/settings`);
-    const connection = api<GitHubState>(`/teams/${team.id}/github?fresh=true`).catch(() => null); // repos just changed on GitHub show at once
+    const fresh = sessionStorage.getItem(FRESH) ? "?fresh=true" : ""; // back from GitHub: repos just changed there show at once
+    const connection = api<GitHubState>(`/teams/${team.id}/github${fresh}`).catch(() => null);
     settings
       .then((data) => {
         if (stale) return;
@@ -132,11 +132,12 @@ export default function WritePage() {
         if (stale) return;
         const links = linksOf(found);
         if (links.length && !links.includes(data.repo)) setMine((now) => ({ ...now, repo: links[0] }));
+        sessionStorage.removeItem(FRESH);
         setGitHub(found);
         setGitHubOf(team.id);
         setSettingsOf(team.id); // kept as they change from now on
       })
-      .catch(() => {});
+      .catch(() => !stale && setGitHubOf(team.id)); // the settings failed: the repo link shows, to type, and isn't saved
     setLayout(null);
     api<SavedTemplate>(`/teams/${team.id}/template`).then((data) => !stale && setLayout(data.layout)).catch(() => {});
     const key = draftKey(me.email, team.id);
@@ -225,10 +226,11 @@ export default function WritePage() {
   const clear = (name: Field) => problems[name] && setProblems({ ...problems, [name]: "" });
   const links = linksOf(github);
 
-  // the person's GitHub for this team; the notes stay in this page's draft while they're on GitHub
-  function connectGitHub() {
+  // the person's GitHub for this team: its sign-in, or the page of repos the app reads. The notes stay in this page's
+  // draft while they're on GitHub
+  function connectGitHub(page: string) {
     try {
-      goToGitHub(github!.authorize_url, { team: team!.id, authorize: github!.authorize_url, install: github!.install_url, api: `/teams/${team!.id}/github`, back: "/write" });
+      goToGitHub(page, { team: team!.id, authorize: github!.authorize_url, install: github!.install_url, api: `/teams/${team!.id}/github`, back: "/write" });
     } catch (e) {
       setToast({ text: `GitHub couldn't be opened: ${(e as Error).message}`, bad: true });
     }
@@ -707,12 +709,12 @@ export default function WritePage() {
                     <>
                       {!links.length ? (github.repos === null ? "GitHub didn't answer, so type the link for now. " : "Your GitHub connection reads no repo yet. ") : ""}
                       {/* GitHub's page for the repos ZeeNote's app reads; it sends them back to /github, and on here */}
-                      <a className="link" href={github.install_url}>Change repos</a>
+                      <button type="button" className="link" onClick={() => connectGitHub(github.install_url)} disabled={writing}>Change repos</button>
                       {" · "}
                       <button type="button" className="link" onClick={disconnectGitHub} disabled={writing}>Disconnect</button>
                     </>
                   ) : (
-                    <><button type="button" className="link" onClick={connectGitHub} disabled={writing}>Connect GitHub</button> to fill it in.</>
+                    <><button type="button" className="link" onClick={() => connectGitHub(github.authorize_url)} disabled={writing}>Connect GitHub</button> to fill it in.</>
                   )}
                 </span>
               )}
