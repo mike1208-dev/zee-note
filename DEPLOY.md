@@ -14,7 +14,7 @@ browser ──► Cloudflare Pages (web/out: the pages)
    pooler** with the database password: the direct address needs IPv6, and the transaction pooler doesn't keep
    prepared statements. The API makes the tables when it first starts.
 2. **API:** Render → **New → Blueprint** → this repository. `render.yaml` sets a web service in Singapore that runs
-   `main`. Fill in the secrets Render asks for: `DATABASE_URL` (step 1), `ZEENOTE_PASSWORD`, `ZEENOTE_ADMIN_PASSWORD`,
+   `develop`. Fill in the secrets Render asks for: `DATABASE_URL` (step 1), `ZEENOTE_PASSWORD`, `ZEENOTE_ADMIN_PASSWORD`,
    `GROQ_API_KEY`, and `ZEENOTE_WEB_ORIGINS` (step 3). `https://<service>.onrender.com/api/health` answers
    `{"ok": true}` when it reaches the database.
 3. **Web app:** Cloudflare → **Workers & Pages → Create → Pages → Connect to Git** → this repository:
@@ -27,19 +27,25 @@ browser ──► Cloudflare Pages (web/out: the pages)
 
 5. **GitHub App (optional):** with it, Write report takes the titles and states of PRs and issues from GitHub, so it
    asks fewer questions. On GitHub → **Settings → Developer settings → GitHub Apps → New GitHub App**:
-   - Homepage URL: the Pages address. **Redirect URI:** `https://<pages address>/github` (and `http://localhost:3000/github`
-     to try it on this computer). Tick **Request user authorization (OAuth) during installation**.
+   - Homepage URL: the Pages address. **Redirect URI:** `https://<pages address>/github` first, since GitHub sends people
+     back to the first one, and `http://localhost:3000/github` after it to try it on this computer. Tick **Request user
+     authorization (OAuth) during installation**.
    - Webhook: untick **Active**. ZeeNote asks GitHub when it writes a report; it needs no events.
    - Repository permissions, all **Read-only**: **Metadata**, **Issues**, **Pull requests**. Nothing else.
-   - Where it can be installed: **Any account**, so other organizations can install it.
+   - Where it can be installed: **Any account**, so other accounts and organizations can install it. An app made for
+     **Only on this account** can be changed later under **Advanced → Make public**.
    - After creating it: note the **App ID**, the **Client ID** and the app's short name in its public link
      (`github.com/apps/<slug>`); **Generate a new client secret** and **Generate a private key** (a `.pem` file).
    - On Render, set `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`, and
      `GITHUB_APP_PRIVATE_KEY`: the `.pem` file's text, with its line breaks as `\n`. Never commit the key.
-   - Each person then clicks **Connect GitHub** under **GitHub repo link** on Write report and signs in to GitHub. If
-     the app is already on their account or organization, that's all; if not, GitHub asks them to install it and choose
-     the repos, then sends them back. Their link is then filled in from those repos, and their reports look up PRs and
-     issues with it. **Disconnect** goes back to typing the link.
+   - Each person then clicks **Connect GitHub** under **GitHub repo link** on Write report. GitHub asks where to install
+     the app and which repos it reads; on an account that already has it, they click **Configure**, choose the repos and
+     click **Save**, as GitHub only sends them back after a save. Their link is then filled in from those repos, and
+     their reports look up PRs and issues with it. In an organization, only an owner can install the app; when an owner
+     already did, anyone else clicks **sign in** next to Connect GitHub instead, which connects them to the repos they
+     can open there. **Change repos** opens GitHub's page again, **Disconnect** goes back to typing the link, and
+     **Remove** opens GitHub's page of the install, where the account's owner can uninstall the app. Once it's
+     uninstalled, the connections to it show as not connected, to connect again.
 
 ## Try it on this computer
 

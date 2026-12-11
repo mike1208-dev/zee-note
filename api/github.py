@@ -106,6 +106,60 @@ def installation_token(installation: int) -> str:
     return token
 
 
+_gone: set[int] = set()  # installations GitHub says no longer exist: the app was uninstalled there
+_down: set[int] = set()  # installations whose last repos call failed: GitHub isn't asked more about them for now
+
+
+def gone(installation: int) -> bool:
+    return installation in _gone
+
+
+def down(installation: int) -> bool:
+    return installation in _down
+
+
+def _missing(installation: int, e: Exception) -> bool:
+    """
+    Whether GitHub answered that the installation doesn't exist (404). Then nothing about it is kept, and the API shows
+    the connections to it as not connected until it restarts. They aren't deleted: a 404 also comes from another App's
+    ID and key set by mistake, and the connections work again once they're fixed.
+    """
+    if not (isinstance(e, httpx.HTTPStatusError) and e.response.status_code == 404):
+        return False
+    _gone.add(installation)
+    for kept in (_tokens, _repos, _pages):
+        kept.pop(installation, None)
+    return True
+
+
+_pages: dict[int, tuple[str, float]] = {}  # installation -> (its settings page on GitHub, when GitHub said so)
+PAGE_FOR = 3600  # seconds: an organization's new name shows within the hour
+
+
+def settings_page(installation: int) -> str:
+    """
+    GitHub's settings page of the installation, where the owner of its account or organization changes its repos or
+    uninstalls the app; GitHub checks who may. "" when GitHub doesn't answer, and then it isn't asked again for two
+    minutes, so a slow GitHub doesn't slow each Write report down.
+    """
+    page, when = _pages.get(installation, ("", 0))
+    if time.time() - when < (PAGE_FOR if page else REPOS_FOR):
+        return page
+    try:
+        with _client() as http:
+            reply = http.get(f"/app/installations/{installation}", headers={"Authorization": f"Bearer {app_jwt()}"})
+        reply.raise_for_status()
+        page = reply.json().get("html_url") or ""
+    except Exception as e:  # GitHub, or a key it can't use: the page opens without the link
+        if not _missing(installation, e):
+            log.warning("GitHub: reading the installation's page failed: %s", type(e).__name__)
+            _pages[installation] = ("", time.time())
+        return ""
+    page = page if page.startswith("https://github.com/") else ""
+    _pages[installation] = (page, time.time())
+    return page
+
+
 _repos: dict[int, tuple[list[str], float]] = {}  # installation -> (its repos, when GitHub said so), kept in memory
 REPOS_FOR = 120  # seconds: Write report asks each time it opens; short, so repos chosen on GitHub show soon
 
@@ -114,17 +168,24 @@ def repos(installation: int, fresh: bool = False) -> list[str] | None:
     """
     The repos the installation may read, such as ["acme/app"], or None when GitHub doesn't answer and they were never
     known. Kept for two minutes, and the last ones known are used while GitHub doesn't answer. fresh: asked again now,
-    as on Template and rules, where repos were just chosen on GitHub.
+    as after coming back from GitHub, where repos were just chosen or the app uninstalled. Then a new token is asked
+    for too: a kept one doesn't show that the installation is gone.
     """
     known, when = _repos.get(installation, (None, 0))
     if known is not None and not fresh and time.time() - when < REPOS_FOR:
         return known
+    if fresh:
+        _tokens.pop(installation, None)
     try:
         with _client() as http:
             found = sorted(repo["full_name"] for repo in _every(http, "/installation/repositories", "repositories", {"Authorization": f"Bearer {installation_token(installation)}"}))
     except Exception as e:  # GitHub, or a key it can't use: the page still opens, with the repos known
+        if _missing(installation, e):
+            return None
         log.warning("GitHub: reading the repos failed: %s", type(e).__name__)
+        _down.add(installation)
         return known
+    _down.discard(installation)
     _repos[installation] = (found, time.time())
     return found
 

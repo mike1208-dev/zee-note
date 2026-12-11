@@ -170,6 +170,9 @@ def app_key(monkeypatch):
     monkeypatch.setenv("GITHUB_APP_PRIVATE_KEY", pem.replace("\n", "\\n"))  # on one line, as in .env
     monkeypatch.setattr(github, "_tokens", {})
     monkeypatch.setattr(github, "_repos", {})
+    monkeypatch.setattr(github, "_pages", {})
+    monkeypatch.setattr(github, "_gone", set())
+    monkeypatch.setattr(github, "_down", set())
     return key
 
 
@@ -275,3 +278,59 @@ def test_the_repos_are_kept_and_used_while_github_doesnt_answer(app_key, monkeyp
     monkeypatch.setattr(github, "REPOS_FOR", 600)
     answers[0] = httpx.Response(200, json={"repositories": [{"full_name": "acme/new"}]})
     assert github.repos(7) == ["acme/app", "acme/web"] and github.repos(7, fresh=True) == ["acme/new"]  # chosen just now on GitHub
+
+
+def test_the_installations_settings_page_is_read_once(app_key, monkeypatch):
+    page = "https://github.com/organizations/acme/settings/installations/7"
+    answers = [httpx.Response(200, json={"id": 7, "html_url": page})]
+    sent = fake_github(monkeypatch, lambda request: answers[0])
+    assert github.settings_page(7) == page
+    assert sent[-1].url.path == "/app/installations/7" and sent[-1].headers["Authorization"].startswith("Bearer ")
+    answers[0] = httpx.Response(502)
+    assert github.settings_page(7) == page and len(sent) == 1  # kept: it doesn't change
+    assert github.settings_page(8) == ""  # GitHub failed: no link
+    asked = len(sent)
+    assert github.settings_page(8) == "" and len(sent) == asked  # and not asked again so soon
+    answers[0] = httpx.Response(200, json={"html_url": "https://evil.example/settings"})
+    assert github.settings_page(9) == ""  # only a page on GitHub
+    monkeypatch.setattr(github, "PAGE_FOR", 0)
+    answers[0] = httpx.Response(200, json={"html_url": page.replace("acme", "acme-inc")})
+    assert github.settings_page(7) == page.replace("acme", "acme-inc")  # an organization's new name shows
+
+
+def test_an_uninstalled_installation_is_gone(app_key, monkeypatch):
+    def answer(request):
+        return httpx.Response(404, json={"message": "Not Found"})
+
+    sent = fake_github(monkeypatch, answer)
+    monkeypatch.setattr(github, "installation_token", lambda installation: (_ for _ in ()).throw(httpx.HTTPStatusError("gone", request=httpx.Request("POST", github.API), response=httpx.Response(404))))
+    github._repos[7] = (["acme/app"], 0)
+    assert github.repos(7) is None and github.gone(7)  # not the repos known before: it's uninstalled
+    assert 7 not in github._repos
+    github._gone.clear()
+    assert github.settings_page(7) == "" and github.gone(7) and sent[-1].url.path == "/app/installations/7"
+    assert not github.gone(8)
+
+
+def test_a_fresh_read_asks_a_new_token_so_an_uninstall_shows(app_key, monkeypatch):
+    uninstalled = []
+
+    def handle(request):
+        if request.url.path.endswith("/access_tokens"):
+            return httpx.Response(404) if uninstalled else httpx.Response(201, json={"token": "installation-token"})
+        return httpx.Response(401) if uninstalled else httpx.Response(200, json={"repositories": [{"full_name": "acme/app"}]})
+
+    monkeypatch.setattr(github, "_client", lambda: httpx.Client(base_url=github.API, transport=httpx.MockTransport(handle)))
+    assert github.repos(7) == ["acme/app"] and 7 in github._tokens
+    uninstalled.append(True)  # the kept token stops working, and a new one isn't given
+    assert github.repos(7, fresh=True) is None and github.gone(7)
+
+
+def test_a_failed_repos_call_marks_the_installation_down(app_key, monkeypatch):
+    answers = [httpx.Response(200, json={"repositories": [{"full_name": "acme/app"}]})]
+    fake_github(monkeypatch, lambda request: answers[0])
+    assert github.repos(7) == ["acme/app"] and not github.down(7)
+    answers[0] = httpx.Response(502)
+    assert github.repos(7, fresh=True) == ["acme/app"] and github.down(7)  # the repos known, but GitHub failed
+    answers[0] = httpx.Response(200, json={"repositories": [{"full_name": "acme/app"}]})
+    assert github.repos(7, fresh=True) == ["acme/app"] and not github.down(7)

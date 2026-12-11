@@ -12,10 +12,10 @@ AI**: a small model that sorts notes into the parts of a report, so notes can st
 
 - **Write a report in three steps:** write notes in any order → answer a few short questions about what's missing → get the
   finished report, shown as the Slack message it becomes, then copy it for Slack and save it to My reports, each with its own button.
-- **GitHub (optional):** each person connects their own GitHub on Write report, and the repo link fills itself in. The
-  report then takes the titles and states of the PRs and issues in the notes from GitHub, so "issue 48" is enough, and
-  ZeeNote asks when the notes and GitHub disagree: a PR the notes call merged that isn't, a plan that is already finished,
-  a PR under another issue, or a number the repo doesn't have.
+- **GitHub (optional):** each person connects their own GitHub on Write report and chooses its repos, and the repo link
+  fills itself in. The report then takes the titles and states of the PRs and issues in the notes from GitHub, so "issue
+  48" is enough, and ZeeNote asks when the notes and GitHub disagree: a PR the notes call merged that isn't, a plan that
+  is already finished, a PR under another issue, or a number the repo doesn't have.
 - **The team's own template and rules:** managers rename the report's sections, turn icons, hours, links and the greeting
   on or off with a live preview, and turn rules on or off or add their own AI rules.
 - **Many companies:** each company sees only its own people, teams and reports. Owners add teams and people; a ZeeNote admin
