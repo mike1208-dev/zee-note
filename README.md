@@ -12,6 +12,10 @@ AI**: a small model that sorts notes into the parts of a report, so notes can st
 
 - **Write a report in three steps:** write notes in any order → answer a few short questions about what's missing → get the
   finished report, shown as the Slack message it becomes, then copy it for Slack and save it to My reports, each with its own button.
+- **GitHub (optional):** each person connects their own GitHub on Write report, and the repo link fills itself in. The
+  report then takes the titles and states of the PRs and issues in the notes from GitHub, so "issue 48" is enough, and
+  ZeeNote asks when the notes and GitHub disagree: a PR the notes call merged that isn't, a plan that is already finished,
+  a PR under another issue, or a number the repo doesn't have.
 - **The team's own template and rules:** managers rename the report's sections, turn icons, hours, links and the greeting
   on or off with a live preview, and turn rules on or off or add their own AI rules.
 - **Many companies:** each company sees only its own people, teams and reports. Owners add teams and people; a ZeeNote admin
@@ -29,6 +33,10 @@ rough notes ──► AI sorts them into fields ──► code checks every fiel
 
 **The main rule:** the AI only sorts the notes. Code writes the report, so the format is always the same, and a status, link
 or number that the notes don't support is left out or asked about.
+
+**With GitHub connected,** code fills in what the notes leave out (a title, a PR's state, the issue a PR closes) and never
+changes what they say. It reads only the repos the person can open on GitHub, never a link to another repo, and the report
+is still written when GitHub doesn't answer.
 
 ### Example
 
@@ -83,7 +91,8 @@ npm install
 In `.env`, put a Groq key after `GROQ_API_KEY=` (free key: https://console.groq.com/keys), a password of your own of 10
 characters or more after `ZEENOTE_PASSWORD=`, without common words such as `password` or `123456` (the API doesn't
 start without one), and a different one for the ZeeNote admin
-after `ZEENOTE_ADMIN_PASSWORD=`. **Never commit `.env` or share a key.**
+after `ZEENOTE_ADMIN_PASSWORD=`. **Never commit `.env` or share a key.** The `GITHUB_APP_*` lines can stay empty: without
+them, Write report doesn't offer Connect GitHub. To set up the GitHub App, see [DEPLOY.md](DEPLOY.md), step 5.
 
 Make an empty database (`psql` asks for the password you chose when installing PostgreSQL):
 
@@ -125,7 +134,7 @@ except the ZeeNote admin, who signs in only with `ZEENOTE_ADMIN_PASSWORD`.
 The API makes its tables and the sample companies the first time it starts. To start again from nothing, stop the
 API, then `psql -U postgres -c "drop database zeenote"` and `create database zeenote` again.
 
-**Changing the tables:** add a new numbered file to `api/migrations/`, such as `002_add_report_notes.sql`. The API
+**Changing the tables:** add a new numbered file to `api/migrations/`, such as `004_add_report_notes.sql`. The API
 applies each file once, in order, when it starts, and keeps the done ones in `schema_migrations`. Never edit a file
 that is already merged: the databases that ran it won't run it again.
 
@@ -137,13 +146,13 @@ The team's ZeeNote runs on Supabase (database), Render (API) and Cloudflare (web
 
 | Path | Purpose |
 | --- | --- |
-| `web/app/` | The pages: sign in, Write report, My reports, Template and rules, Settings, the admin overview |
+| `web/app/` | The pages: sign in, Write report, My reports, Template and rules, Settings, the admin overview, and `/github`, where GitHub sends a person back after connecting |
 | `web/components/`, `web/lib/` | Shared parts (menu, dropdown, questions, theme switch) and the API client and session |
 | `api/main.py` | The API: sign-in, companies, teams and people, templates and rules, writing and saving reports |
 | `api/db.py`, `api/migrations/` | The Postgres connection, the tables (numbered SQL files) and the sample companies |
 | `checker/writer.py` | Asks the AI for the fields, checks them against the notes, asks about gaps, and writes the report |
 | `checker/statuses.py` | Finds which statuses and PR or issue numbers the notes support |
-| `api/github.py`, `checker/github.py` | The GitHub App: reads the titles and states of the PRs and issues in the notes (DEPLOY.md, step 5) |
+| `api/github.py`, `checker/github.py` | The GitHub App: checks whose installation it is when a person connects, lists the repos they can open, and reads the titles and states of the PRs and issues in the notes (DEPLOY.md, step 5) |
 | `checker/markup.py` | The report's Markdown as HTML (preview) and in Slack's format (copy) |
 | `checker/report.py`, `basic_checks.py`, `llm_checks.py`, `validation.py` | Runs the rules, by code and by AI, and checks rules before they're saved |
 | `checker/points.py` | The questions and failed rules a person still has to look at, each once |
