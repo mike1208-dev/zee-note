@@ -172,6 +172,7 @@ def app_key(monkeypatch):
     monkeypatch.setattr(github, "_repos", {})
     monkeypatch.setattr(github, "_pages", {})
     monkeypatch.setattr(github, "_gone", set())
+    monkeypatch.setattr(github, "_down", set())
     return key
 
 
@@ -309,3 +310,27 @@ def test_an_uninstalled_installation_is_gone(app_key, monkeypatch):
     github._gone.clear()
     assert github.settings_page(7) == "" and github.gone(7) and sent[-1].url.path == "/app/installations/7"
     assert not github.gone(8)
+
+
+def test_a_fresh_read_asks_a_new_token_so_an_uninstall_shows(app_key, monkeypatch):
+    uninstalled = []
+
+    def handle(request):
+        if request.url.path.endswith("/access_tokens"):
+            return httpx.Response(404) if uninstalled else httpx.Response(201, json={"token": "installation-token"})
+        return httpx.Response(401) if uninstalled else httpx.Response(200, json={"repositories": [{"full_name": "acme/app"}]})
+
+    monkeypatch.setattr(github, "_client", lambda: httpx.Client(base_url=github.API, transport=httpx.MockTransport(handle)))
+    assert github.repos(7) == ["acme/app"] and 7 in github._tokens
+    uninstalled.append(True)  # the kept token stops working, and a new one isn't given
+    assert github.repos(7, fresh=True) is None and github.gone(7)
+
+
+def test_a_failed_repos_call_marks_the_installation_down(app_key, monkeypatch):
+    answers = [httpx.Response(200, json={"repositories": [{"full_name": "acme/app"}]})]
+    fake_github(monkeypatch, lambda request: answers[0])
+    assert github.repos(7) == ["acme/app"] and not github.down(7)
+    answers[0] = httpx.Response(502)
+    assert github.repos(7, fresh=True) == ["acme/app"] and github.down(7)  # the repos known, but GitHub failed
+    answers[0] = httpx.Response(200, json={"repositories": [{"full_name": "acme/app"}]})
+    assert github.repos(7, fresh=True) == ["acme/app"] and not github.down(7)

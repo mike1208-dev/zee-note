@@ -45,7 +45,7 @@ browser ──► Cloudflare Pages (web/out: the pages)
      already did, anyone else clicks **sign in** next to Connect GitHub instead, which connects them to the repos they
      can open there. **Change repos** opens GitHub's page again, **Disconnect** goes back to typing the link, and
      **Remove** opens GitHub's page of the install, where the account's owner can uninstall the app. Once it's
-     uninstalled, ZeeNote forgets the connections to it.
+     uninstalled, the connections to it show as not connected, to connect again.
 
 ## Try it on this computer
 

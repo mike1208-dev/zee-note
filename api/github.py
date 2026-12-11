@@ -107,16 +107,22 @@ def installation_token(installation: int) -> str:
 
 
 _gone: set[int] = set()  # installations GitHub says no longer exist: the app was uninstalled there
+_down: set[int] = set()  # installations whose last repos call failed: GitHub isn't asked more about them for now
 
 
 def gone(installation: int) -> bool:
     return installation in _gone
 
 
+def down(installation: int) -> bool:
+    return installation in _down
+
+
 def _missing(installation: int, e: Exception) -> bool:
     """
-    Whether GitHub answered that the installation doesn't exist (404). Then nothing about it is kept, so the API can
-    forget the connections to it.
+    Whether GitHub answered that the installation doesn't exist (404). Then nothing about it is kept, and the API shows
+    the connections to it as not connected until it restarts. They aren't deleted: a 404 also comes from another App's
+    ID and key set by mistake, and the connections work again once they're fixed.
     """
     if not (isinstance(e, httpx.HTTPStatusError) and e.response.status_code == 404):
         return False
@@ -162,11 +168,14 @@ def repos(installation: int, fresh: bool = False) -> list[str] | None:
     """
     The repos the installation may read, such as ["acme/app"], or None when GitHub doesn't answer and they were never
     known. Kept for two minutes, and the last ones known are used while GitHub doesn't answer. fresh: asked again now,
-    as on Template and rules, where repos were just chosen on GitHub.
+    as after coming back from GitHub, where repos were just chosen or the app uninstalled. Then a new token is asked
+    for too: a kept one doesn't show that the installation is gone.
     """
     known, when = _repos.get(installation, (None, 0))
     if known is not None and not fresh and time.time() - when < REPOS_FOR:
         return known
+    if fresh:
+        _tokens.pop(installation, None)
     try:
         with _client() as http:
             found = sorted(repo["full_name"] for repo in _every(http, "/installation/repositories", "repositories", {"Authorization": f"Bearer {installation_token(installation)}"}))
@@ -174,7 +183,9 @@ def repos(installation: int, fresh: bool = False) -> list[str] | None:
         if _missing(installation, e):
             return None
         log.warning("GitHub: reading the repos failed: %s", type(e).__name__)
+        _down.add(installation)
         return known
+    _down.discard(installation)
     _repos[installation] = (found, time.time())
     return found
 

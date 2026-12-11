@@ -809,7 +809,7 @@ def test_a_number_github_doesnt_have_is_a_notice_and_its_questions_list_their_it
     assert asks["This is finished on GitHub already. Is it still a plan for today?"]["items"] == ["issue-17", "PR #16"]  # a choice for each
 
 
-def test_a_connection_to_an_uninstalled_app_is_forgotten(client, monkeypatch):
+def test_a_connection_to_an_uninstalled_app_shows_as_not_connected(client, monkeypatch):
     mike, illia = sign_in(client, "mike"), sign_in(client, "illia")
     cova = team_id(client, mike, "Cova Team")
     with db.connect(client.app.state.database_url) as conn:
@@ -818,10 +818,15 @@ def test_a_connection_to_an_uninstalled_app_is_forgotten(client, monkeypatch):
     monkeypatch.setattr(main.github, "configured", lambda: True)
     pages = []
     monkeypatch.setattr(main.github, "settings_page", lambda installation: pages.append(installation) or "https://github.com/settings/installations/7")
-    monkeypatch.setattr(main.github, "repos", lambda installation, fresh=False: None)  # GitHub failed
+    monkeypatch.setattr(main.github, "repos", lambda installation, fresh=False: ["acme/app"])  # the repos known before
+    monkeypatch.setattr(main.github, "down", lambda installation: True)  # but GitHub failed just now
     monkeypatch.setattr(main.github, "gone", lambda installation: False)
     failed = client.get(f"/api/teams/{cova}/github", headers=mike).json()
-    assert failed["connected"] and failed["settings_url"] == "" and pages == []  # not asked again while GitHub fails
+    assert failed["connected"] and failed["repos"] == ["acme/app"] and failed["settings_url"] == "" and pages == []  # not asked again
+    monkeypatch.setattr(main.github, "down", lambda installation: False)
+    assert client.get(f"/api/teams/{cova}/github", headers=mike).json()["settings_url"] and pages == [7]
     monkeypatch.setattr(main.github, "gone", lambda installation: True)  # uninstalled on GitHub
     assert client.get(f"/api/teams/{cova}/github", headers=mike).json()["connected"] is False
     assert client.get(f"/api/teams/{cova}/github", headers=illia).json()["connected"] is False  # everyone's connection to it
+    with db.connect(client.app.state.database_url) as conn:  # kept: a wrong App on Render also says 404, and is fixed
+        assert conn.execute("select count(*) as n from github_links where team_id = %s", (cova,)).fetchone()["n"] == 2

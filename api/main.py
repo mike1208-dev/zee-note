@@ -625,7 +625,7 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
         notes = "\n".join([body.notes.rstrip(), *[answer.strip() for answer in body.answers if answer.strip()]])
         # the PRs and issues of the notes and answers, from the team's GitHub, while no connection is held
         facts, name = None, repo.removeprefix("https://github.com/")
-        if link and name.lower() in {known.lower() for known in link["repos"]} and github.configured():
+        if link and name.lower() in {known.lower() for known in link["repos"]} and github.configured() and not github.gone(link["installation"]):
             # not the numbers in links to other repos; "PR 101, 102" gives both
             text = other_repos(name).sub(" ", "\n".join([notes, *body.titles, *body.done_statuses, *body.issues, *body.issues.values()]))
             numbers = list(dict.fromkeys([*statuses.by_number(text), *(match["number"] for match in statuses.NUMBER.finditer(text))]))
@@ -858,9 +858,13 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
         # settings_url: GitHub's page of their installation, to uninstall the app there
         repos, settings_url = None, ""
         if link and github.configured():
-            now = github.repos(link["installation"], fresh)
-            repos = (link["repos"] or None) if now is None else [repo for repo in now if repo in link["repos"]]
-            settings_url = github.settings_page(link["installation"]) if now is not None else ""  # GitHub failed just now: not asked again
+            installation = link["installation"]
+            now = github.repos(installation, fresh)
+            if github.gone(installation):  # the app was uninstalled there: shown as not connected, to connect again
+                link = None
+            else:
+                repos = (link["repos"] or None) if now is None else [repo for repo in now if repo in link["repos"]]
+                settings_url = "" if github.down(installation) or now is None else github.settings_page(installation)  # GitHub failed just now: not asked again
         return {
             "available": github.configured(),
             "install_url": github.install_url(),
@@ -872,13 +876,7 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
 
     @app.get("/api/teams/{team_id}/github")
     def my_team_github(team_id: int, fresh: bool = False, user=Depends(signed_in_briefly)):
-        link = github_of(user, team_id)
-        state = github_state(link, fresh)
-        if link and github.gone(link["installation"]):  # the app was uninstalled there: the connection goes too
-            with app.state.pool.connection() as conn:
-                conn.execute("delete from github_links where installation = %s", (link["installation"],))
-            return github_state(None)
-        return state
+        return github_state(github_of(user, team_id), fresh)
 
     @app.post("/api/teams/{team_id}/github")
     def connect_github(team_id: int, body: GitHubIn, user=Depends(signed_in_briefly)):
