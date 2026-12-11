@@ -8,3 +8,12 @@ def no_local_model(monkeypatch):
     """
     for name in ("LOCAL_MODEL_PATH", "LOCAL_MODEL_REPO", "LOCAL_MODEL_FILE"):
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def no_github_app(monkeypatch):
+    """
+    ZeeNote's GitHub App isn't set up in the tests unless they set it up, whatever .env says.
+    """
+    for name in ("GITHUB_APP_ID", "GITHUB_APP_SLUG", "GITHUB_APP_CLIENT_ID", "GITHUB_APP_CLIENT_SECRET", "GITHUB_APP_PRIVATE_KEY"):
+        monkeypatch.delenv(name, raising=False)

@@ -2,15 +2,17 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { api, STOPPED, type Ask, type Checked, type Layout, type MySettings, type RuleResult, type SavedTemplate, type Written } from "@/lib/api";
+import { api, STOPPED, type Ask, type Checked, type GitHubState, type Layout, type MySettings, type RuleResult, type SavedTemplate, type Written } from "@/lib/api";
 import { copyReport } from "@/lib/copy";
 import { draftKey, loadDraft, removeDraft, saveDraft, today } from "@/lib/drafts";
 import { useSession } from "@/lib/session";
+import { FRESH, goToGitHub, repoLink } from "@/lib/github";
 import { BY_ITEM, Questions, answersAsNotes, answersTo, doneStatusesOf, skipId, titlesOf, withoutSkipped } from "@/components/Questions";
 import { RuleList } from "@/components/RuleList";
 import { Waiting, WaitingLine } from "@/components/Waiting";
 import { Icon } from "@/components/Icon";
 import { Select } from "@/components/Select";
+import { Spinner } from "@/components/Spinner";
 import { PageHead } from "@/components/Shell";
 import { ToastMessage, useToast } from "@/components/Toast";
 
@@ -60,6 +62,11 @@ function withEarlierRules(result: Written, earlier: Written): Written {
   return { ...result, rules, summary, points, asks };
 }
 
+// The repo links the person's GitHub connection reads, or none without one
+function linksOf(github: GitHubState | null) {
+  return github?.connected ? (github.repos ?? []).map(repoLink) : [];
+}
+
 export default function WritePage() {
   const { me, team } = useSession();
   const [notes, setNotes] = useState("");
@@ -67,6 +74,9 @@ export default function WritePage() {
   const [firstSection, setFirstSection] = useState<"Yesterday" | "Weekend">("Yesterday");
   const [hours, setHours] = useState<[string, string]>(["", ""]);
   const [mine, setMine] = useState({ reviewer: "", repo: "", greeting: "" });
+  const [github, setGitHub] = useState<GitHubState | null>(null); // this person's GitHub connection in the team
+  const [settingsOf, setSettingsOf] = useState<number | null>(null); // the team whose settings are on screen
+  const [gitHubOf, setGitHubOf] = useState<number | null>(null); // the team whose GitHub answer came, for the repo link
   const [busy, setBusy] = useState<"" | "checking" | "writing">("");
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState("");
@@ -101,7 +111,15 @@ export default function WritePage() {
   useEffect(() => {
     if (!team) return;
     let stale = false; // another team chosen before the reply came
-    api<MySettings>(`/teams/${team.id}/settings`)
+    // the settings show at once; the repo link waits for GitHub, which can take a few seconds. With GitHub connected,
+    // it's one of the repos the connection reads: the one used last, or the first
+    setGitHub(null);
+    setGitHubOf(null);
+    setSettingsOf(null);
+    const settings = api<MySettings>(`/teams/${team.id}/settings`);
+    const fresh = sessionStorage.getItem(FRESH) ? "?fresh=true" : ""; // back from GitHub: repos just changed there show at once
+    const connection = api<GitHubState>(`/teams/${team.id}/github${fresh}`).catch(() => null);
+    settings
       .then((data) => {
         if (stale) return;
         setFirstSection(data.first_section);
@@ -109,6 +127,19 @@ export default function WritePage() {
         setMine({ reviewer: data.reviewer, repo: data.repo, greeting: data.greeting });
       })
       .catch((e) => !stale && setError(e.message));
+    Promise.all([settings, connection])
+      .then(([data, found]) => {
+        if (stale) return;
+        // a connected repo fills an empty link, or one kept from before when they've just connected. Otherwise their
+        // own link stays, as one of the choices
+        const links = linksOf(found);
+        if (links.length && !links.includes(data.repo) && (!data.repo || fresh)) setMine((now) => ({ ...now, repo: links[0] }));
+        sessionStorage.removeItem(FRESH);
+        setGitHub(found);
+        setGitHubOf(team.id);
+        setSettingsOf(team.id); // kept as they change from now on
+      })
+      .catch(() => !stale && setGitHubOf(team.id)); // the settings failed: the repo link shows, to type, and isn't saved
     setLayout(null);
     api<SavedTemplate>(`/teams/${team.id}/template`).then((data) => !stale && setLayout(data.layout)).catch(() => {});
     const key = draftKey(me.email, team.id);
@@ -130,6 +161,17 @@ export default function WritePage() {
       stale = true;
     };
   }, [team, me.email]);
+
+  // The settings are kept as they change, so a reload shows them before a report is written. Only the team's own, once
+  // they're on screen, and not while a link is half typed
+  useEffect(() => {
+    if (!team || settingsOf !== team.id || (mine.repo.trim() && !REPO.test(mine.repo.trim()))) return;
+    const number = (value: string) => (value === "" ? null : Number(value));
+    const wait = setTimeout(() => {
+      api(`/teams/${team.id}/settings`, { method: "PUT", body: { first_section: firstSection, done_hours: number(hours[0]), plan_hours: number(hours[1]), ...mine } }).catch(() => {});
+    }, 600);
+    return () => clearTimeout(wait);
+  }, [team, settingsOf, firstSection, hours, mine]);
 
   // Saved only once the team's own draft is shown, so one team's work is never kept as another's. An empty page keeps none
   useEffect(() => {
@@ -184,6 +226,28 @@ export default function WritePage() {
   }
 
   const clear = (name: Field) => problems[name] && setProblems({ ...problems, [name]: "" });
+  const links = linksOf(github);
+  // the connection's repos, and the person's own link when it isn't one of them
+  const repoChoices = links.length && mine.repo && !links.includes(mine.repo) ? [mine.repo, ...links] : links;
+
+  // the person's GitHub for this team: its sign-in, or the page of repos the app reads. The notes stay in this page's
+  // draft while they're on GitHub
+  function connectGitHub(page: string) {
+    try {
+      goToGitHub(page, { team: team!.id, authorize: github!.authorize_url, install: github!.install_url, api: `/teams/${team!.id}/github`, back: "/write" });
+    } catch (e) {
+      setToast({ text: `GitHub couldn't be opened: ${(e as Error).message}`, bad: true });
+    }
+  }
+
+  async function disconnectGitHub() {
+    try {
+      setGitHub(await api<GitHubState>(`/teams/${team!.id}/github`, { method: "DELETE" })); // the link stays, to change by hand
+    } catch (e) {
+      setToast({ text: (e as Error).message, bad: true });
+    }
+  }
+
   const field = (name: Field) => ({ id: `field-${name}`, "aria-invalid": Boolean(problems[name]), "aria-describedby": problems[name] ? `problem-${name}` : undefined });
   const problem = (name: Field) => problems[name] && <span id={`problem-${name}`} className="field-problem">{problems[name]}</span>;
 
@@ -272,6 +336,7 @@ export default function WritePage() {
       issues: answersTo(BY_ITEM.issues, asks, given),
       days: answersTo(BY_ITEM.days, asks, given),
       blockers: answersTo(BY_ITEM.blockers, asks, given),
+      pr_statuses: answersTo(BY_ITEM.prStatuses, asks, given),
     };
     // no answers, and the same settings: the report Check notes wrote is the one, at once and without the AI
     if (!answered.length && Object.values(own).every((given) => !Object.keys(given).length) && askedWith.current === settingsNow()) {
@@ -559,7 +624,7 @@ export default function WritePage() {
                     </div>
                   ) : (
                     // locked while it's checked, so the result is about the text on screen
-                    <textarea className="markdown" rows={18} value={text} onChange={(event) => setText(event.target.value)} disabled={checking} aria-label="Daily report in Markdown" />
+                    <textarea className="markdown" rows={18} value={text} onChange={(event) => setText(event.target.value)} disabled={checking} aria-label="Daily report in Markdown" placeholder="Write or paste the daily report here" />
                   )}
                   {toFill && <p className="error" style={{ padding: "0 20px 14px" }}>Fill in the parts in [brackets] before you post it.</p>}
                   {showRules && (
@@ -621,22 +686,48 @@ export default function WritePage() {
                 {(["done", "plan"] as const).map((name, i) => (
                   <label key={name}>
                     <span>{i === 0 ? firstSection : "Today"} (hours)</span>
-                    <input {...field(name)} type="number" inputMode="decimal" min={0} max={24} step={0.5} value={hours[i]} disabled={writing}
+                    <input {...field(name)} type="number" inputMode="decimal" min={0} max={24} step={0.5} value={hours[i]} placeholder="e.g. 8" disabled={writing}
                       onChange={(event) => { setHours(i === 0 ? [event.target.value, hours[1]] : [hours[0], event.target.value]); clear(name); }} />
                     {problem(name)}
                   </label>
                 ))}
               </div>
             )}
-            <label>
-              <span>GitHub repo link{usesLinks ? "" : " (optional)"}</span>
-              <input {...field("repo")} value={mine.repo} onChange={(event) => { setMine({ ...mine, repo: event.target.value }); clear("repo"); }} placeholder="https://github.com/acme/app" disabled={writing} />
+            <div className="stack" style={{ gap: 6 }}>
+              <span id="repo-link" style={{ fontSize: 13, fontWeight: 500 }}>GitHub repo link{usesLinks ? "" : " (optional)"}</span>
+              {gitHubOf !== team?.id ? (
+                // GitHub's answer can take a few seconds: no link to edit or check until it's known
+                <div className="row soft small" style={{ gap: 8, minHeight: 38 }} role="status"><Spinner /> Checking GitHub…</div>
+              ) : repoChoices.length === 1 ? (
+                // from the GitHub connection: Disconnect to type another
+                <input {...field("repo")} aria-labelledby="repo-link" value={links[0].replace("https://github.com/", "")} readOnly title={links[0]} />
+              ) : repoChoices.length ? (
+                <Select id="field-repo" labelledBy="repo-link" value={mine.repo} onChange={(value) => { setMine({ ...mine, repo: value }); clear("repo"); }} disabled={writing}
+                  options={repoChoices.map((link) => ({ value: link, label: link.replace("https://github.com/", "") }))} />
+              ) : (
+                <input {...field("repo")} aria-labelledby="repo-link" value={mine.repo} onChange={(event) => { setMine({ ...mine, repo: event.target.value }); clear("repo"); }} placeholder="https://github.com/acme/app" disabled={writing} />
+              )}
               {problem("repo")}
-            </label>
+              {github?.available && (
+                <span className="faint small">
+                  {github.connected ? (
+                    <>
+                      {!links.length && <>{github.repos === null ? "GitHub didn't answer, so type the link for now." : "No repo connected yet."}<br /></>}
+                      {/* GitHub's page for the repos ZeeNote's app reads; it sends them back to /github, and on here */}
+                      <button type="button" className="link" onClick={() => connectGitHub(github.install_url)} disabled={writing}>Change repos</button>
+                      {" · "}
+                      <button type="button" className="link" onClick={disconnectGitHub} disabled={writing}>Disconnect</button>
+                    </>
+                  ) : (
+                    <><button type="button" className="link" onClick={() => connectGitHub(github.authorize_url)} disabled={writing}>Connect GitHub</button> to fill it in.</>
+                  )}
+                </span>
+              )}
+            </div>
             {usesGreeting && (
               <label>
                 <span>Greeting</span>
-                <textarea {...field("greeting")} rows={3} value={mine.greeting} onChange={(event) => { setMine({ ...mine, greeting: event.target.value }); clear("greeting"); }} disabled={writing} />
+                <textarea {...field("greeting")} rows={3} value={mine.greeting} onChange={(event) => { setMine({ ...mine, greeting: event.target.value }); clear("greeting"); }} placeholder="e.g. Good morning. Please confirm the daily report." disabled={writing} />
                 {problem("greeting")}
               </label>
             )}

@@ -252,6 +252,17 @@ def test_write_uses_and_keeps_my_settings(client, no_ai):
     assert wrong.status_code == 422 and "repo link" in wrong.json()["detail"]
 
 
+def test_settings_are_kept_as_they_change(client):
+    mike = sign_in(client, "mike")
+    cova = team_id(client, mike, "Cova Team")
+    changed = {"first_section": "Weekend", "done_hours": 6, "plan_hours": None, "reviewer": "@Mina", "repo": "https://github.com/acme/web/", "greeting": "Hi.\nAll"}
+    assert client.put(f"/api/teams/{cova}/settings", headers=mike, json=changed).status_code == 200
+    kept = client.get(f"/api/teams/{cova}/settings", headers=mike).json()  # as after a reload, before any report
+    assert (kept["first_section"], kept["done_hours"], kept["reviewer"], kept["repo"], kept["greeting"]) == ("Weekend", 6, "Mina", "https://github.com/acme/web", "Hi. All")
+    assert client.put(f"/api/teams/{cova}/settings", headers=mike, json={**changed, "repo": "github.com/acme"}).status_code == 422
+    assert client.put(f"/api/teams/{cova}/settings", headers=sign_in(client, "paul"), json=changed).status_code in (403, 404)
+
+
 def test_answers_join_the_notes(client, no_ai):
     mike = sign_in(client, "mike")
     body = {"team_id": team_id(client, mike, "Cova Team"), "notes": "fixed the login page \n", "day": DAY, "check_ai": False,
@@ -498,7 +509,8 @@ def test_real_companies_stay_when_the_api_starts_again(database):
     db.setup(database)
     with db.connect(database) as conn:
         assert conn.execute("select count(*) as found from companies where name = 'Contoso'").fetchone()["found"] == 1
-        assert [row["version"] for row in conn.execute("select version from schema_migrations")] == [1]  # each migration once
+        files = sorted(int(file.name.split("_")[0]) for file in db.MIGRATIONS.glob("*.sql"))
+        assert [row["version"] for row in conn.execute("select version from schema_migrations order by version")] == files  # each migration once
 
 
 def test_a_name_taken_at_the_same_moment_is_the_same_message():
@@ -724,3 +736,72 @@ def test_failed_rules_are_hints_and_titles_reach_the_writer(client, monkeypatch)
     monkeypatch.setattr(main, "points_to_check", lambda questions, results, edited: ["2 rules not checked. Turn on AI checks.", "Has Yesterday: add it"])
     asks = client.post("/api/reports/check", headers=mike, json={"team_id": cova, "text": "- **Today**", "check_ai": False}).json()["asks"]
     assert [(ask["hint"], ask["skipped"]) for ask in asks] == [(True, True), (True, False)]
+
+
+def test_each_person_connects_their_own_github(client, monkeypatch):
+    illia, mike = sign_in(client, "illia"), sign_in(client, "mike")
+    cova = team_id(client, mike, "Cova Team")
+    assert client.get(f"/api/teams/{cova}/github", headers=mike).json() == {"available": False, "install_url": "", "authorize_url": "", "connected": False, "repos": None}
+    body = {"code": "abc", "installation_id": 7}
+    assert client.post(f"/api/teams/{cova}/github", headers=mike, json=body).status_code == 503  # GitHub isn't set up
+    monkeypatch.setattr(main.github, "configured", lambda: True)
+    monkeypatch.setattr(main.github, "repos", lambda installation, fresh=False: {7: ["mike/app"], 9: ["acme/app", "acme/secret"]}[installation])
+    mine, acme = {"account": "mike"}, {"account": "acme"}
+
+    def installations_seen(code, chosen=None):
+        seen = {"abc": {7: mine}, "two": {7: mine, 9: acme}, "none": {}, "bad": None}[code]
+        target = chosen if seen and chosen in seen else next(iter(seen)) if seen and not chosen and len(seen) == 1 else None
+        return seen and {key: {**value, "repos": {7: ["mike/app"], 9: ["acme/app"]}[key]} if key == target else value for key, value in seen.items()}
+
+    monkeypatch.setattr(main.github, "installations_seen", installations_seen)
+    assert client.post(f"/api/teams/{cova}/github", headers=mike, json={**body, "installation_id": 8}).status_code == 403  # not theirs
+    assert client.post(f"/api/teams/{cova}/github", headers=mike, json={"code": "bad"}).status_code == 502  # GitHub failed
+    nothing = client.post(f"/api/teams/{cova}/github", headers=mike, json={"code": "none"}).json()  # nothing installed: install it
+    assert (nothing["connected"], nothing["choices"]) == (False, [])
+    two = client.post(f"/api/teams/{cova}/github", headers=mike, json={"code": "two"}).json()  # which one isn't known: they choose
+    assert (two["connected"], two["choices"]) == (False, [{"id": 7, "account": "mike"}, {"id": 9, "account": "acme"}])
+    assert client.post(f"/api/teams/{cova}/github", headers=mike, json={"code": "two", "installation_id": 9}).json()["repos"] == ["acme/app"]  # not one they can't open
+    assert client.post(f"/api/teams/{cova}/github", headers=mike, json={"code": "abc"}).json()["repos"] == ["mike/app"]  # signed in: their one install
+    assert client.get(f"/api/teams/{cova}/github", headers=mike).json()["connected"]
+    assert client.get(f"/api/teams/{cova}/github", headers=illia).json()["connected"] is False  # only Mike's
+    assert client.get(f"/api/teams/{cova}/github", headers=sign_in(client, "paul")).status_code in (403, 404)  # another company's team
+    assert client.delete(f"/api/teams/{cova}/github", headers=mike).json()["connected"] is False
+    client.post(f"/api/teams/{cova}/github", headers=mike, json={"code": "abc"})
+    with db.connect(client.app.state.database_url) as conn:
+        assert conn.execute("select installation from github_links where team_id = %s", (cova,)).fetchone()["installation"] == 7
+    client.delete(f"/api/teams/{cova}/people/{dict(db.USERS)['Mike'][0]}", headers=sign_in(client, "dan"))  # taken out of the team
+    with db.connect(client.app.state.database_url) as conn:
+        assert conn.execute("select 1 from github_links where team_id = %s", (cova,)).fetchone() is None  # their GitHub there goes too
+
+
+def test_writing_looks_up_the_notes_numbers_on_github(client, no_ai, monkeypatch):
+    mike = sign_in(client, "mike")
+    cova = team_id(client, mike, "Cova Team")
+    asked_for = []
+    monkeypatch.setattr(main.github, "configured", lambda: True)
+    monkeypatch.setattr(main.github, "lookup", lambda installation, repo, numbers: asked_for.append((installation, repo, numbers)) or {})
+    body = {"team_id": cova, "notes": "pr 102 merged, issue 95 done, 8 hours", "day": DAY, "check_ai": False, "repo": "https://github.com/acme/app"}
+    assert client.post("/api/reports/write", headers=mike, json=body).json()["github"] is False  # not connected: not asked
+    with db.connect(client.app.state.database_url) as conn:
+        conn.execute("insert into github_links (email, team_id, installation, repos) values (%s, %s, 7, '{acme/app}')", (dict(db.USERS)["Mike"][0], cova))
+    notes = "pr 102 merged, 103 too. issue 95 done, 8 hours. Same as https://github.com/other/app/pull/104"
+    assert client.post("/api/reports/write", headers=mike, json={**body, "notes": notes, "titles": {"issue-96": "Fix it"}}).json()["github"] is True
+    assert sorted(asked_for[0][2]) == ["102", "103", "95", "96"]  # the numbers and the list's next one, not the hours or another repo's
+    assert asked_for[0][:2] == (7, "acme/app")
+    client.post("/api/reports/write", headers=mike, json={**body, "repo": "https://github.com/acme/secret"})
+    assert len(asked_for) == 1  # a repo they couldn't open when they connected
+    client.post("/api/reports/write", headers=mike, json={**body, "repo": ""})
+    assert len(asked_for) == 1  # no repo, nothing to look up
+
+
+def test_a_number_github_doesnt_have_is_a_notice_and_its_questions_list_their_items(client, monkeypatch):
+    mike = sign_in(client, "mike")
+    cova = team_id(client, mike, "Cova Team")
+    said = "#102 isn't in the repo on GitHub. If it's a typo, fix it in your notes and click Check notes again."
+    finished = "This is finished on GitHub already. Is it still a plan for today? issue-17; PR #16"
+    draft = Draft(done=[Task("Fixed the login page", status="Done")], plans=[Task("Write the tests")], no_blockers=True, questions=[said, finished])
+    monkeypatch.setattr(main, "extract", lambda notes, **_: draft)
+    body = {"team_id": cova, "notes": "yesterday: pr 102 fixed the login page\ntoday: write the tests\nno blockers", "day": DAY, "check_ai": False}
+    asks = {ask["ask"]: ask for ask in client.post("/api/reports/write", headers=mike, json=body).json()["asks"]}
+    assert asks[said]["notice"] and not asks[said]["hint"]  # said, with nothing to answer
+    assert asks["This is finished on GitHub already. Is it still a plan for today?"]["items"] == ["issue-17", "PR #16"]  # a choice for each

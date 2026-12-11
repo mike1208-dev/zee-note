@@ -25,6 +25,22 @@ browser ──► Cloudflare Pages (web/out: the pages)
    `https://zeenote.pages.dev,https://*.zeenote.pages.dev` (the second for the previews), and save. Then sign in on the
    Pages address.
 
+5. **GitHub App (optional):** with it, Write report takes the titles and states of PRs and issues from GitHub, so it
+   asks fewer questions. On GitHub → **Settings → Developer settings → GitHub Apps → New GitHub App**:
+   - Homepage URL: the Pages address. **Redirect URI:** `https://<pages address>/github` (and `http://localhost:3000/github`
+     to try it on this computer). Tick **Request user authorization (OAuth) during installation**.
+   - Webhook: untick **Active**. ZeeNote asks GitHub when it writes a report; it needs no events.
+   - Repository permissions, all **Read-only**: **Metadata**, **Issues**, **Pull requests**. Nothing else.
+   - Where it can be installed: **Any account**, so other organizations can install it.
+   - After creating it: note the **App ID**, the **Client ID** and the app's short name in its public link
+     (`github.com/apps/<slug>`); **Generate a new client secret** and **Generate a private key** (a `.pem` file).
+   - On Render, set `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`, and
+     `GITHUB_APP_PRIVATE_KEY`: the `.pem` file's text, with its line breaks as `\n`. Never commit the key.
+   - Each person then clicks **Connect GitHub** under **GitHub repo link** on Write report and signs in to GitHub. If
+     the app is already on their account or organization, that's all; if not, GitHub asks them to install it and choose
+     the repos, then sends them back. Their link is then filled in from those repos, and their reports look up PRs and
+     issues with it. **Disconnect** goes back to typing the link.
+
 ## Try it on this computer
 
 The same plain files as Cloudflare gets: `npm run build` in `web` makes `web/out/`. Open them with any static server,
@@ -47,3 +63,9 @@ says otherwise).
   changing it, deploy the web app again.
 - A report's page is `/reports/view?id=42`: plain files have no page made in advance for each report.
 - Supabase's free plan pauses a project after about a week without use; resume it in its dashboard.
+- GitHub: only titles, states, review results and closing issues are read, and only for the numbers in the notes. Code
+  uses them to write the report, but the titles are then part of the report, and with AI checks on (the default) the
+  report goes to the AI service to check its rules. So a private repo's PR and issue titles go there too, and a title
+  someone else wrote can sway those rule checks. They're only advice; the checks in code aren't affected. If GitHub
+  doesn't answer within 8 seconds, the report is written without it.
+- GitHub: a person's reports read only the repos they could open on GitHub when they connected; Change repos keeps the new ones.

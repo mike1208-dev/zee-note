@@ -46,7 +46,7 @@ export default function SettingsPage() {
           <div className="card-body">
             <label>
               <span>Name</span>
-              <input value={name} maxLength={60} onChange={(event) => { setName(event.target.value); setProblem(""); }}
+              <input value={name} maxLength={60} placeholder="e.g. Acme Inc." onChange={(event) => { setName(event.target.value); setProblem(""); }}
                 aria-invalid={Boolean(problem)} aria-describedby={problem ? "company-problem" : undefined} disabled={busy} />
               {problem && <span id="company-problem" className="field-problem">{problem}</span>}
             </label>

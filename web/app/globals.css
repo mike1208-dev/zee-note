@@ -46,6 +46,7 @@ input, select, textarea { width: 100%; border: 1px solid var(--line-strong); bor
 input::placeholder, textarea::placeholder { color: var(--faint); }
 input:focus, select:focus, textarea:focus { outline: none; border-color: var(--main); box-shadow: 0 0 0 3px var(--main-soft); }
 input:disabled, select:disabled, textarea:disabled { opacity: .6; }
+input[readonly] { background: color-mix(in srgb, var(--text) 4%, transparent); cursor: default; } /* filled in by ZeeNote, such as a repo from GitHub */
 textarea { resize: vertical; line-height: 1.6; }
 /* align-content: start: a field next to one with a message keeps its own height, its box not stretched */
 label { display: grid; align-content: start; gap: 6px; font-size: 13px; font-weight: 500; }

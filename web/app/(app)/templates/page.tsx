@@ -11,6 +11,8 @@ import { ToastMessage, useToast } from "@/components/Toast";
 const own = (rule: Rule) => rule.id === "" || rule.id.startsWith("custom_");
 
 const NAMES: [keyof Layout, string][] = [["done", "Done yesterday"], ["weekend", "Done at the weekend"], ["today", "Plans for today"], ["blockers", "Blockers"], ["notes", "Notes"]];
+// the names a new team starts with, as checker/writer.py's Layout
+const EXAMPLES: Partial<Record<keyof Layout, string>> = { done: "Yesterday", weekend: "Weekend", today: "Today", blockers: "Blockers", notes: "Notes" };
 const SWITCHES: [keyof Layout, string, string][] = [
   ["icons", "Icons", "✅ 🎯 🚧 before the section names"],
   ["hours", "Hours", "Each person's hours after Yesterday and Today"],
@@ -160,7 +162,7 @@ export default function TemplatesPage() {
                     {NAMES.map(([key, label]) => (
                       <label key={key}>
                         {label}
-                        <input value={layout[key] as string} maxLength={30} onChange={(event) => setLayout({ ...layout, [key]: event.target.value })} />
+                        <input value={layout[key] as string} maxLength={30} placeholder={`e.g. ${EXAMPLES[key]}`} onChange={(event) => setLayout({ ...layout, [key]: event.target.value })} />
                       </label>
                     ))}
                   </div>
@@ -208,7 +210,7 @@ export default function TemplatesPage() {
                     <div className="row between">
                       <label className="check grow">
                         <input type="checkbox" role="switch" className="switch" checked={rule.enabled} onChange={(event) => editRule(i, { enabled: event.target.checked })} aria-label={`${rule.title} is on`} />
-                        <input value={rule.title} onChange={(event) => editRule(i, { title: event.target.value })} aria-label="Rule title" style={{ fontWeight: 500 }} />
+                        <input value={rule.title} onChange={(event) => editRule(i, { title: event.target.value })} aria-label="Rule title" placeholder="e.g. Names the client for each task" style={{ fontWeight: 500 }} />
                       </label>
                       <span className={`tag ${rule.check === "llm" ? "" : "off"}`}>{rule.check === "llm" ? "AI check" : "Code check"}</span>
                       {own(rule) && (
@@ -220,13 +222,13 @@ export default function TemplatesPage() {
                     {rule.check === "llm" && (
                       <label>
                         Question for the AI
-                        <textarea rows={2} value={rule.question ?? ""} onChange={(event) => editRule(i, { question: event.target.value })} />
+                        <textarea rows={2} value={rule.question ?? ""} placeholder="e.g. Does each task say which client it was for?" onChange={(event) => editRule(i, { question: event.target.value })} />
                       </label>
                     )}
                     {rule.known_terms && (
                       <label>
                         Terms that need no explanation (one per line)
-                        <textarea rows={4} value={rule.known_terms.join("\n")} onChange={(event) => editRule(i, { known_terms: event.target.value.split("\n") })} />
+                        <textarea rows={4} value={rule.known_terms.join("\n")} placeholder={"PR\nQA\nstaging"} onChange={(event) => editRule(i, { known_terms: event.target.value.split("\n") })} />
                       </label>
                     )}
                   </div>

@@ -27,16 +27,24 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 load_dotenv()  # GROQ_API_KEY and DATABASE_URL from .env, before the checker and api/db.py read them
 
-from api import db  # noqa: E402
+from api import db, github  # noqa: E402
+from checker import statuses  # noqa: E402
 from checker.markup import to_html, to_slack  # noqa: E402
 from checker.points import points_to_check, split_point, vague_asks  # noqa: E402
 from checker.report import count, run_checks  # noqa: E402
 from checker.result import PASS, SKIP  # noqa: E402
 from checker.styles import Style, slugify  # noqa: E402
 from checker.validation import validate_style  # noqa: E402
-from checker.writer import GREETING, LONG_DAY_WARNING, UNUSED_RULES, Draft, Layout, Settings, Task, WriterError, extract, render, rules_for_layout, settings_questions, unknown_terms  # noqa: E402
+from checker.writer import GREETING, LONG_DAY_WARNING, NOT_IN_REPO, UNUSED_RULES, Draft, Layout, Settings, Task, WriterError, extract, render, rules_for_layout, settings_questions, unknown_terms  # noqa: E402
 
 REPO = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+")
+
+
+def other_repos(name: str) -> re.Pattern:
+    """Links to GitHub repos other than this one ("acme/app"), whose PR and issue numbers aren't its own."""
+    return re.compile(rf"(?:https?://)?github\.com/(?!{re.escape(name)}(?:[/#?\s]|$))\S+", re.IGNORECASE)
+
+
 SESSION_DAYS = 14  # a sign-in lasts this long
 REPORT_DAYS = 14  # the newest days with reports that Team reports offers as buttons
 # "3 rules not checked. …" from points_to_check (checker/points.py): rules that didn't fail, only couldn't be checked
@@ -120,16 +128,35 @@ def one_line(value: str) -> str:
     return " ".join(value.split())
 
 
-class WriteIn(In):
-    team_id: int
-    notes: str = Field(max_length=10_000)  # the writer itself takes up to 8,000 and says so
-    day: date
+class SettingsIn(In):
+    """
+    A person's report settings for a team, kept for their next report: saved as they change them and with each report.
+    """
+
     first_section: Literal["Yesterday", "Weekend"] = "Yesterday"
     done_hours: float | None = Field(None, ge=0, le=24)
     plan_hours: float | None = Field(None, ge=0, le=24)
     reviewer: str = Field("", max_length=60)
     repo: str = Field("", max_length=200)
     greeting: str = Field("", max_length=300)
+
+    # on one line: a line break in them would add parts of its own to the report, such as a heading
+    @field_validator("reviewer", "greeting")
+    @classmethod
+    def on_one_line(cls, value: str) -> str:
+        return one_line(value)
+
+    def kept(self) -> dict:
+        repo = self.repo.strip().rstrip("/")
+        if repo and not REPO.fullmatch(repo):
+            raise HTTPException(422, "Write a repo link such as https://github.com/acme/app, or leave it empty.")
+        return {"reviewer": self.reviewer.strip().lstrip("@"), "first_section": self.first_section, "done_hours": self.done_hours, "plan_hours": self.plan_hours, "repo": repo, "greeting": self.greeting}
+
+
+class WriteIn(SettingsIn):
+    team_id: int
+    notes: str = Field(max_length=10_000)  # the writer itself takes up to 8,000 and says so
+    day: date
     answers: list[Answer] = Field([], max_length=50)  # to the questions about the notes, written as notes
     titles: dict[Annotated[str, Field(max_length=200)], Answer] = Field({}, max_length=50)  # to "What is the title of", by its item: code gives each to its task
     done_statuses: dict[Annotated[str, Field(max_length=200)], Answer] = Field({}, max_length=50)  # to "What is the status (Done or In progress)?", the same way
@@ -137,15 +164,15 @@ class WriteIn(In):
     issues: dict[Annotated[str, Field(max_length=200)], Answer] = Field({}, max_length=50)  # to "Which issue is this (PR) for?"
     days: dict[Annotated[str, Field(max_length=200)], Answer] = Field({}, max_length=50)  # to "Is this a plan, or is it done already?"
     blockers: dict[Annotated[str, Field(max_length=200)], Answer] = Field({}, max_length=50)  # to "Is this a blocker?"
+    pr_statuses: dict[Annotated[str, Field(max_length=200)], Answer] = Field({}, max_length=50)  # to "Your notes say this PR is merged, but GitHub says it isn't"
     check_ai: bool = True
 
     _day = field_validator("day")(near_today)
 
-    # on one line: a line break in them would add parts of its own to the report, such as a heading
-    @field_validator("reviewer", "greeting")
-    @classmethod
-    def on_one_line(cls, value: str) -> str:
-        return one_line(value)
+
+class GitHubIn(In):
+    code: str = Field(min_length=1, max_length=100)  # GitHub's one-time code after the install or sign-in, to see whose it is
+    installation_id: int | None = Field(default=None, gt=0)  # none after a sign-in: the person's one installation is used
 
 
 class CheckIn(In):
@@ -410,7 +437,7 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
             # each item of a question, to answer on its own. A failed rule is a hint: there's nothing to answer. So are
             # the rules that couldn't be checked, which didn't fail: skipped, so the page says them apart. A notice is a
             # warning in the questions, such as a long day in the settings, with nothing to answer
-            "asks": [{**split_point(point), "hint": point not in questions, "skipped": point not in questions and bool(NOT_CHECKED.match(point)), "notice": bool(LONG_DAY_WARNING.match(point))} for point in points],
+            "asks": [{**split_point(point), "hint": point not in questions, "skipped": point not in questions and bool(NOT_CHECKED.match(point)), "notice": bool(LONG_DAY_WARNING.match(point) or NOT_IN_REPO.match(point))} for point in points],
             # with the reason and the text it's about, so the page can say what to fix
             "rules": [
                 {"id": result.rule_id, "title": result.title, "status": result.status, "message": result.message, "where": result.where}
@@ -537,6 +564,7 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
         owns_team(conn, user, team_id)
         if "\x00" in email or not conn.execute("delete from members where team_id = %s and email = %s", (team_id, email.lower())).rowcount:
             raise HTTPException(404, "They aren't in this team.")
+        conn.execute("delete from github_links where team_id = %s and email = %s", (team_id, email.lower()))  # their own GitHub, there
         if not conn.execute("select 1 from members where email = %s", (email.lower(),)).fetchone():
             conn.execute("delete from sessions where email = %s", (email.lower(),))  # in no team any more: signed out
         return people_of(conn, team_id)
@@ -590,14 +618,33 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
         with app.state.pool.connection() as conn:
             in_team(conn, user, body.team_id)
             data = template(conn, body.team_id)
-        repo, reviewer = body.repo.strip().rstrip("/"), body.reviewer.strip().lstrip("@")
-        if repo and not REPO.fullmatch(repo):
-            raise HTTPException(422, "Write a repo link such as https://github.com/acme/app, or leave it empty.")
-        mine = {"reviewer": reviewer, "first_section": body.first_section, "done_hours": body.done_hours, "plan_hours": body.plan_hours, "repo": repo, "greeting": body.greeting}
+            link = my_github(conn, user, body.team_id)
+        mine = body.kept()
+        repo, reviewer = mine["repo"], mine["reviewer"]
         settings = Settings(body.day, reviewer, body.first_section, body.done_hours, body.plan_hours, repo, body.greeting or GREETING)
         notes = "\n".join([body.notes.rstrip(), *[answer.strip() for answer in body.answers if answer.strip()]])
+        # the PRs and issues of the notes and answers, from the team's GitHub, while no connection is held
+        facts, name = None, repo.removeprefix("https://github.com/")
+        if link and name.lower() in {known.lower() for known in link["repos"]} and github.configured():
+            # not the numbers in links to other repos; "PR 101, 102" gives both
+            text = other_repos(name).sub(" ", "\n".join([notes, *body.titles, *body.done_statuses, *body.issues, *body.issues.values()]))
+            numbers = list(dict.fromkeys([*statuses.by_number(text), *(match["number"] for match in statuses.NUMBER.finditer(text))]))
+            facts = github.lookup(link["installation"], name, numbers)
         try:
-            draft = extract(notes, day=body.day, first_section=body.first_section, titles=body.titles, done_statuses=body.done_statuses, exact=body.exact, issues=body.issues, days=body.days, blockers=body.blockers)
+            draft = extract(
+                notes,
+                day=body.day,
+                first_section=body.first_section,
+                titles=body.titles,
+                done_statuses=body.done_statuses,
+                exact=body.exact,
+                issues=body.issues,
+                days=body.days,
+                blockers=body.blockers,
+                pr_statuses=body.pr_statuses,
+                github=facts,
+                repo=name,
+            )
         except WriterError as e:
             raise HTTPException(422, str(e)) from e
         text = render(draft, settings, Layout(**data["layout"]))
@@ -605,12 +652,9 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
         known = [term for rule in data["rules"] if rule.get("enabled", True) for term in rule.get("known_terms") or []]
         if terms := unknown_terms(draft, known):
             questions.append("A reader who isn't technical may not know: " + ", ".join(terms))
-        result = {"notes": draft.notes or notes, "day": body.day.isoformat(), "text": text, "questions": questions, **checked(text, data, questions, body.check_ai, edited=False, tasks=[item.task for item in [*draft.done, *draft.plans] if item.task])}
+        result = {"notes": draft.notes or notes, "day": body.day.isoformat(), "text": text, "questions": questions, "github": facts is not None, **checked(text, data, questions, body.check_ai, edited=False, tasks=[item.task for item in [*draft.done, *draft.plans] if item.task])}
         with app.state.pool.connection() as conn:
-            conn.execute(
-                "insert into settings (email, team_id, data) values (%s, %s, %s) on conflict (email, team_id) do update set data = excluded.data",
-                (user["email"], body.team_id, Jsonb(mine)),
-            )
+            keep_settings(conn, user, body.team_id, mine)
         return result
 
     @app.post("/api/reports/check")
@@ -735,6 +779,22 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
             raise HTTPException(404, "This report doesn't exist.")
         return {"ok": True}
 
+    def keep_settings(conn, user, team_id: int, mine: dict) -> None:
+        conn.execute(
+            "insert into settings (email, team_id, data) values (%s, %s, %s) on conflict (email, team_id) do update set data = excluded.data",
+            (user["email"], team_id, Jsonb(mine)),
+        )
+
+    @app.put("/api/teams/{team_id}/settings")
+    def save_my_settings(team_id: int, body: SettingsIn, user=Depends(signed_in), conn: psycopg.Connection = Database):
+        """
+        Kept as the person changes them, so a reload or another day shows what they chose before a report is written.
+        """
+        in_team(conn, user, team_id)
+        mine = body.kept()
+        keep_settings(conn, user, team_id, mine)
+        return mine
+
     @app.get("/api/teams/{team_id}/settings")
     def my_settings(team_id: int, user=Depends(signed_in), conn: psycopg.Connection = Database):
         """
@@ -781,6 +841,68 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
         if problems:
             raise HTTPException(422, " ".join(problems))
         return save_template(conn, user, team_id, data)
+
+    # GitHub: each person in a team connects it to the GitHub App's installation on their account or organization, on
+    # Write report; their reports then use it. The calls to GitHub are made with no connection held, as with the AI
+    def my_github(conn, user, team_id: int) -> dict | None:
+        return conn.execute("select installation, repos from github_links where email = %s and team_id = %s", (user["email"], team_id)).fetchone()
+
+    def github_of(user, team_id: int) -> dict | None:
+        with app.state.pool.connection() as conn:
+            if not team_role(conn, user, team_id):
+                raise HTTPException(403, "You aren't in this team.")
+            return my_github(conn, user, team_id)
+
+    def github_state(link: dict | None, fresh: bool = False) -> dict:
+        # the person's repos that the app still reads, or theirs as they were while GitHub doesn't answer (None: none known)
+        repos = None
+        if link and github.configured():
+            now = github.repos(link["installation"], fresh)
+            repos = (link["repos"] or None) if now is None else [repo for repo in now if repo in link["repos"]]
+        return {"available": github.configured(), "install_url": github.install_url(), "authorize_url": github.authorize_url(), "connected": bool(link), "repos": repos}
+
+    @app.get("/api/teams/{team_id}/github")
+    def my_team_github(team_id: int, fresh: bool = False, user=Depends(signed_in_briefly)):
+        return github_state(github_of(user, team_id), fresh)
+
+    @app.post("/api/teams/{team_id}/github")
+    def connect_github(team_id: int, body: GitHubIn, user=Depends(signed_in_briefly)):
+        """
+        Saves the installation the GitHub sign-in's code shows is the person's. Or says what the page does next:
+        install the app (no choices) or choose the account (several). Signing in again after a change of repos on GitHub
+        keeps the repos they can open now.
+        """
+        github_of(user, team_id)
+        github.log.info("GitHub: connecting a person in team %s (installation %s)", team_id, body.installation_id or "not given")
+        if not github.configured():
+            raise HTTPException(503, "GitHub isn't set up for ZeeNote yet. Ask the person who runs ZeeNote.")
+        seen = github.installations_seen(body.code, body.installation_id)
+        if seen is None:
+            raise HTTPException(502, "GitHub didn't answer. Try Connect GitHub again.")
+        if body.installation_id:
+            if body.installation_id not in seen:
+                raise HTTPException(403, "GitHub says this installation isn't yours. Install the app again from this page.")
+            installation = body.installation_id
+        elif len(seen) == 1:
+            installation = next(iter(seen))
+        else:
+            # none: the page sends them on to install the app. Several: they choose the account, and sign in again
+            return {**github_state(None), "choices": [{"id": key, "account": value["account"]} for key, value in seen.items()]}
+        link = {"installation": installation, "repos": seen[installation].get("repos", [])}
+        with app.state.pool.connection() as conn:
+            conn.execute(
+                "insert into github_links (email, team_id, installation, repos) values (%s, %s, %s, %s)"
+                " on conflict (email, team_id) do update set installation = excluded.installation, repos = excluded.repos",
+                (user["email"], team_id, installation, link["repos"]),
+            )
+        return github_state(link, fresh=True)
+
+    @app.delete("/api/teams/{team_id}/github")
+    def disconnect_github(team_id: int, user=Depends(signed_in_briefly)):
+        github_of(user, team_id)
+        with app.state.pool.connection() as conn:
+            conn.execute("delete from github_links where email = %s and team_id = %s", (user["email"], team_id))
+        return github_state(None)
 
     @app.post("/api/teams/{team_id}/template/reset")
     def reset_template(team_id: int, user=Depends(signed_in), conn: psycopg.Connection = Database):

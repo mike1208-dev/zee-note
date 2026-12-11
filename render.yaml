@@ -27,3 +27,14 @@ services:
         sync: false
       - key: GROQ_API_KEY
         sync: false
+      # the GitHub App (DEPLOY.md, step 5): all five, or none and reports are written without GitHub
+      - key: GITHUB_APP_ID
+        sync: false
+      - key: GITHUB_APP_SLUG
+        sync: false
+      - key: GITHUB_APP_CLIENT_ID
+        sync: false
+      - key: GITHUB_APP_CLIENT_SECRET
+        sync: false
+      - key: GITHUB_APP_PRIVATE_KEY
+        sync: false
