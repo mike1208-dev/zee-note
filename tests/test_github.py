@@ -30,6 +30,20 @@ def test_github_gives_a_prs_title_issue_and_status_so_none_is_asked():
     assert "Keep the date" not in draft.notes  # GitHub's words aren't kept as if the person wrote them
 
 
+def test_a_title_that_only_names_the_number_gets_githubs():
+    answer = {
+        "done": [{"task": "Worked on issue-48", "issue": "48", "refs": [{"ref": "PR #49", "status": "In review"}]}],
+        "plans": [{"task": "Work on issue-45", "issue": "45"}, {"task": "Write the tests for the login page", "issue": "33"}],
+    }
+    notes = "yesterday: worked on issue-48, pr 49 in review\ntoday: issue-45, issue-33 write the tests for the login page\nno blockers"
+    facts = {"48": Found("issue", "[FEAT] Read PR and issue details from GitHub", "Open"), "49": Found("pr", "feat: read PR details", "In review", ["48"]),
+             "45": Found("issue", "[FEAT] Edit the daily report like Slack", "Open"), "33": Found("issue", "[CHORE] Know when the live app breaks", "Open")}
+    draft = write(notes, answer, facts)
+    assert [(item.label, item.task) for item in [*draft.done, *draft.plans]] == [
+        ("FEAT", "Read PR and issue details from GitHub"), ("FEAT", "Edit the daily report like Slack"), ("", "Write the tests for the login page")]  # the person's own words stay
+    assert write(notes, answer, None).done[0].task == "Worked on issue-48"  # without GitHub, as before
+
+
 def test_the_notes_status_stays_and_github_only_fills_a_missing_one():
     answer = {"done": [{"task": "Fixed the booking date", "issue": "95", "refs": [{"ref": "PR #102", "status": "In review"}]}], "plans": [{"task": "Write the tests"}]}
     notes = "yesterday: issue 95 fixed the booking date, pr 102 in review\ntoday: write the tests\nno blockers"

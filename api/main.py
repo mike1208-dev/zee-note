@@ -556,6 +556,7 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
         owns_team(conn, user, team_id)
         if "\x00" in email or not conn.execute("delete from members where team_id = %s and email = %s", (team_id, email.lower())).rowcount:
             raise HTTPException(404, "They aren't in this team.")
+        conn.execute("delete from github_links where team_id = %s and email = %s", (team_id, email.lower()))  # their own GitHub, there
         if not conn.execute("select 1 from members where email = %s", (email.lower(),)).fetchone():
             conn.execute("delete from sessions where email = %s", (email.lower(),))  # in no team any more: signed out
         return people_of(conn, team_id)
@@ -609,7 +610,7 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
         with app.state.pool.connection() as conn:
             in_team(conn, user, body.team_id)
             data = template(conn, body.team_id)
-            installation = github_link(conn, body.team_id)
+            installation = my_github(conn, user, body.team_id)
         mine = body.kept()
         repo, reviewer = mine["repo"], mine["reviewer"]
         settings = Settings(body.day, reviewer, body.first_section, body.done_hours, body.plan_hours, repo, body.greeting or GREETING)
@@ -820,30 +821,33 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
             raise HTTPException(422, " ".join(problems))
         return save_template(conn, user, team_id, data)
 
-    # GitHub: a team's managers and the owner connect the team, once, to the GitHub App's installation on their account
-    # or organization. Everyone in the team then writes with it. The calls to GitHub are made with no connection held,
-    # as with the AI
-    def github_link(conn, team_id: int) -> int | None:
-        return conn.execute("select github_installation from teams where id = %s", (team_id,)).fetchone()["github_installation"]
+    # GitHub: each person in a team connects it to the GitHub App's installation on their account or organization, on
+    # Write report; their reports then use it. The calls to GitHub are made with no connection held, as with the AI
+    def my_github(conn, user, team_id: int) -> int | None:
+        row = conn.execute("select installation from github_links where email = %s and team_id = %s", (user["email"], team_id)).fetchone()
+        return row["installation"] if row else None
 
-    def github_of(user, team_id: int, edit: bool = False) -> int | None:
+    def github_of(user, team_id: int) -> int | None:
         with app.state.pool.connection() as conn:
-            role = team_role(conn, user, team_id)
-            if not role or (edit and role not in ("Owner", "Manager")):
-                raise HTTPException(403, "Only the team's managers and the owner can connect GitHub." if role else "You aren't in this team.")
-            return github_link(conn, team_id)
+            if not team_role(conn, user, team_id):
+                raise HTTPException(403, "You aren't in this team.")
+            return my_github(conn, user, team_id)
 
     def github_state(installation: int | None, fresh: bool = False) -> dict:
         return {"available": github.configured(), "install_url": github.install_url(), "authorize_url": github.authorize_url(), "connected": bool(installation), "repos": github.repos(installation, fresh) if installation and github.configured() else None}
 
     @app.get("/api/teams/{team_id}/github")
-    def team_github(team_id: int, fresh: bool = False, user=Depends(signed_in_briefly)):
+    def my_team_github(team_id: int, fresh: bool = False, user=Depends(signed_in_briefly)):
         return github_state(github_of(user, team_id), fresh)
 
     @app.post("/api/teams/{team_id}/github")
     def connect_github(team_id: int, body: GitHubIn, user=Depends(signed_in_briefly)):
-        github_of(user, team_id, edit=True)
-        github.log.info("GitHub: connecting team %s (installation %s)", team_id, body.installation_id or "not given")
+        """
+        Saves the installation the GitHub sign-in's code shows is the person's. Or says what the page does next:
+        install the app (no choices) or choose the account (several).
+        """
+        github_of(user, team_id)
+        github.log.info("GitHub: connecting a person in team %s (installation %s)", team_id, body.installation_id or "not given")
         if not github.configured():
             raise HTTPException(503, "GitHub isn't set up for ZeeNote yet. Ask the person who runs ZeeNote.")
         seen = github.installations_seen(body.code)
@@ -857,19 +861,21 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
             installation = next(iter(seen))
         else:
             # none: the page sends them on to install the app. Several: they choose the account, and sign in again
-            choices = [{"id": key, "account": value["account"]} for key, value in seen.items()]
-            return {**github_state(None), "choices": choices}
+            return {**github_state(None), "choices": [{"id": key, "account": value["account"]} for key, value in seen.items()]}
         if not seen[installation]["every"]:
             raise HTTPException(403, "ZeeNote's app there reads repos you can't open. Ask an owner of the GitHub account to connect it.")
         with app.state.pool.connection() as conn:
-            conn.execute("update teams set github_installation = %s where id = %s", (installation, team_id))
+            conn.execute(
+                "insert into github_links (email, team_id, installation) values (%s, %s, %s) on conflict (email, team_id) do update set installation = excluded.installation",
+                (user["email"], team_id, installation),
+            )
         return github_state(installation, fresh=True)
 
     @app.delete("/api/teams/{team_id}/github")
     def disconnect_github(team_id: int, user=Depends(signed_in_briefly)):
-        github_of(user, team_id, edit=True)
+        github_of(user, team_id)
         with app.state.pool.connection() as conn:
-            conn.execute("update teams set github_installation = null where id = %s", (team_id,))
+            conn.execute("delete from github_links where email = %s and team_id = %s", (user["email"], team_id))
         return github_state(None)
 
     @app.post("/api/teams/{team_id}/template/reset")

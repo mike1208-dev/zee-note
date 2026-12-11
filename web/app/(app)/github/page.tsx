@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import { api, type GitHubState } from "@/lib/api";
-import { PENDING, goToGitHub, type Pending } from "@/lib/github";
+import { BACK_TO, PENDING, goToGitHub, type Pending } from "@/lib/github";
 import { PageHead } from "@/components/Shell";
 import { Spinner } from "@/components/Spinner";
 
@@ -21,7 +21,7 @@ export default function GitHubPage() {
 }
 
 type Choice = { id: number; account: string };
-type Outcome = { ok: boolean; text: string } | { pending: Omit<Pending, "state">; choices: Choice[] } | null; // null: on to GitHub
+type Outcome = { ok: boolean; text: string; back: string } | { pending: Omit<Pending, "state">; choices: Choice[] } | null; // null: on to GitHub
 
 // One attempt for each way back from GitHub, kept here: React runs the page's effect twice while developing, and the
 // note and the code can each be used only once
@@ -33,33 +33,33 @@ async function attempt(query: URLSearchParams): Promise<Outcome> {
   const installation = Number(query.get("installation_id")) || pending?.installation;
   const code = query.get("code") ?? "";
   const state = query.get("state");
-  // back from Choose repos on GitHub: the team is connected already, and its repos are read again on Template and rules
-  if (!pending && query.get("setup_action") === "update") return { ok: true, text: "Your repo choice is saved on GitHub. Going back to Template and rules…" };
-  // only a connection started from this browser's Template page, so a link from someone else connects nothing
+  // back from changing the app's repos on GitHub: nothing to connect, and Write report reads the repos again
+  if (!pending && query.get("setup_action") === "update") return { ok: true, text: "Your repo choice is saved on GitHub. Going back to Write report…", back: "/write" };
+  // only a connection started on this browser's Write report, so a link from someone else connects nothing
   // a code needs this tab's state back; GitHub's ID alone only leads on to signing in, which brings a new state
   if (!pending || (code && state !== pending.state) || (!code && !installation)) {
-    return { ok: false, text: "Nothing was connected. Start again with Connect GitHub on Template and rules." };
+    return { ok: false, text: "Nothing was connected. Start again with Connect GitHub on Write report.", back: pending?.back ?? "/write" };
   }
-  const next = { team: pending.team, authorize: pending.authorize, install: pending.install };
+  const next = { team: pending.team, authorize: pending.authorize, install: pending.install, api: pending.api, back: pending.back };
   if (!code) {
     goToGitHub(pending.authorize, { ...next, installation }); // the ID alone: sign in for the code
     return null;
   }
   try {
-    const github = await api<GitHubState>(`/teams/${pending.team}/github`, { method: "POST", body: { code, installation_id: installation || undefined } });
-    if (github.connected) return { ok: true, text: "GitHub is connected. Going back to Template and rules…" };
+    const github = await api<GitHubState>(pending.api, { method: "POST", body: { code, installation_id: installation || undefined } });
+    if (github.connected) return { ok: true, text: `GitHub is connected. Going back to ${BACK_TO[pending.back]}…`, back: pending.back };
     if (github.choices?.length) return { pending: next, choices: github.choices };
     goToGitHub(pending.install, next); // not installed where they can see it: install it, and GitHub sends them back
     return null;
   } catch (e) {
-    return { ok: false, text: (e as Error).message };
+    return { ok: false, text: (e as Error).message, back: pending.back };
   }
 }
 
 function Connecting() {
   const query = useSearchParams();
   const router = useRouter();
-  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [result, setResult] = useState<{ ok: boolean; text: string; back: string } | null>(null);
   const [choose, setChoose] = useState<{ pending: Omit<Pending, "state">; choices: Choice[] } | null>(null);
 
   useEffect(() => {
@@ -70,7 +70,7 @@ function Connecting() {
       if (stale || !outcome) return;
       if ("choices" in outcome) return setChoose(outcome);
       setResult(outcome);
-      if (outcome.ok) router.replace("/templates"); // the card there shows the team's repos
+      if (outcome.ok) router.replace(outcome.back); // the repo link is filled in there, or the card shows the repos
     });
     return () => {
       stale = true;
@@ -97,7 +97,7 @@ function Connecting() {
           <div className="stack">
             <p className={`notice ${result.ok ? "" : "bad"}`} role={result.ok ? "status" : "alert"}>{result.text}</p>
             <div>
-              <Link href="/templates" className="btn main">Back to Template and rules</Link>
+              <Link href={result.back} className="btn main">Back to {BACK_TO[result.back]}</Link>
             </div>
           </div>
         )}

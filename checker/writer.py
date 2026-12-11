@@ -405,6 +405,8 @@ BLOCKING = re.compile(
 PR_ONLY = re.compile(r"(?i)(?:\w+\s+){0,2}(?:the\s+)?(?:pr|pull request)\s*#?\d+(?:\s+\w+){0,2}")
 # Someone else's PR that was reviewed: its issue isn't asked about
 REVIEWED = re.compile(r"(?i)^(?:reviewed|approved|checked|looked at)\b")
+# A title that only names the work's number, as the AI writes for "worked on issue-48": GitHub's title says what it was
+NUMBER_ONLY = re.compile(r"(?i)^(?:(?:worked|work|working|continued|continue|did|started|start)\s+(?:on\s+)?)?(?:the\s+)?(?:issue|pr|pull request|ticket)?\s*[-#]?\s*\d+$")
 VAGUE = re.compile(r"(?i)\b(?:stuff|the things?|something|misc|various)\b|^work(?:ed)? on (?:the |it|that)?\w*$")
 
 
@@ -813,10 +815,13 @@ def check_facts(
         worded += f"\nTitle of {key}: {title}"
     if worded != notes:
         draft.notes = worded  # the saved notes keep the titles
-    # still no title: GitHub's, the issue's first, then its PR's. Not kept with the notes, as the person didn't write it
-    for item in [item for item in tasks if not item.task]:
+    # still no title, or one that only names the number: GitHub's, the issue's first, then its PR's. Not kept with the
+    # notes, as the person didn't write it
+    for item in [item for item in tasks if not item.task or NUMBER_ONLY.match(item.task)]:
         found = [github.get(number) for number in [item.issue, *map(_ref_number, item.refs)] if number]
         title = next((one.title for one in found if one and one.title), "")
+        if not title:
+            continue  # GitHub doesn't know it: the title stays, or is asked for
         if (tagged := re.fullmatch(r"\[(\w+)\]\s*(.+)", title)) and item.label.lower() in ("", tagged[1].lower()):
             item.label, title = item.label or tagged[1].upper(), tagged[2]  # "[FEAT] Read PR details": the label once, not twice
         item.task = title

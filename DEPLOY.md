@@ -36,10 +36,10 @@ browser ──► Cloudflare Pages (web/out: the pages)
      (`github.com/apps/<slug>`); **Generate a new client secret** and **Generate a private key** (a `.pem` file).
    - On Render, set `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`, and
      `GITHUB_APP_PRIVATE_KEY`: the `.pem` file's text, with its line breaks as `\n`. Never commit the key.
-   - A team's manager (or the owner) then clicks **Connect GitHub** on **Template and rules** and signs in to GitHub.
-     If the app is already on their account or organization, that's all; if not, GitHub asks them to install it and
-     choose the repos, then sends them back. Everyone's **GitHub repo link** on Write report is then filled in from the
-     team's repos, and can't be typed over. **Disconnect** goes back to typing it.
+   - Each person then clicks **Connect GitHub** under **GitHub repo link** on Write report and signs in to GitHub. If
+     the app is already on their account or organization, that's all; if not, GitHub asks them to install it and choose
+     the repos, then sends them back. Their link is then filled in from those repos, and their reports look up PRs and
+     issues with it. **Disconnect** goes back to typing the link.
 
 ## Try it on this computer
 
