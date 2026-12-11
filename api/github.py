@@ -106,6 +106,30 @@ def installation_token(installation: int) -> str:
     return token
 
 
+_pages: dict[int, str] = {}  # installation -> its settings page on GitHub, kept in memory: it doesn't change
+
+
+def settings_page(installation: int) -> str:
+    """
+    GitHub's settings page of the installation, where the owner of its account or organization changes its repos or
+    uninstalls the app; GitHub checks who may. "" when GitHub doesn't answer.
+    """
+    if installation in _pages:
+        return _pages[installation]
+    try:
+        with _client() as http:
+            reply = http.get(f"/app/installations/{installation}", headers={"Authorization": f"Bearer {app_jwt()}"})
+        reply.raise_for_status()
+        page = reply.json().get("html_url") or ""
+    except Exception as e:  # GitHub, or a key it can't use: the page opens without the link
+        log.warning("GitHub: reading the installation's page failed: %s", type(e).__name__)
+        return ""
+    if not page.startswith("https://github.com/"):
+        return ""
+    _pages[installation] = page
+    return page
+
+
 _repos: dict[int, tuple[list[str], float]] = {}  # installation -> (its repos, when GitHub said so), kept in memory
 REPOS_FOR = 120  # seconds: Write report asks each time it opens; short, so repos chosen on GitHub show soon
 

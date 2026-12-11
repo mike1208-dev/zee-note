@@ -170,6 +170,7 @@ def app_key(monkeypatch):
     monkeypatch.setenv("GITHUB_APP_PRIVATE_KEY", pem.replace("\n", "\\n"))  # on one line, as in .env
     monkeypatch.setattr(github, "_tokens", {})
     monkeypatch.setattr(github, "_repos", {})
+    monkeypatch.setattr(github, "_pages", {})
     return key
 
 
@@ -275,3 +276,16 @@ def test_the_repos_are_kept_and_used_while_github_doesnt_answer(app_key, monkeyp
     monkeypatch.setattr(github, "REPOS_FOR", 600)
     answers[0] = httpx.Response(200, json={"repositories": [{"full_name": "acme/new"}]})
     assert github.repos(7) == ["acme/app", "acme/web"] and github.repos(7, fresh=True) == ["acme/new"]  # chosen just now on GitHub
+
+
+def test_the_installations_settings_page_is_read_once(app_key, monkeypatch):
+    page = "https://github.com/organizations/acme/settings/installations/7"
+    answers = [httpx.Response(200, json={"id": 7, "html_url": page})]
+    sent = fake_github(monkeypatch, lambda request: answers[0])
+    assert github.settings_page(7) == page
+    assert sent[-1].url.path == "/app/installations/7" and sent[-1].headers["Authorization"].startswith("Bearer ")
+    answers[0] = httpx.Response(502)
+    assert github.settings_page(7) == page and len(sent) == 1  # kept: it doesn't change
+    assert github.settings_page(8) == ""  # GitHub failed: no link
+    answers[0] = httpx.Response(200, json={"html_url": "https://evil.example/settings"})
+    assert github.settings_page(9) == ""  # only a page on GitHub

@@ -39,7 +39,7 @@ export type SavedTemplate = Template & { can_edit: boolean; updated_at: string |
 // A person's GitHub connection in a team. available: ZeeNote has the App set up; repos: those it reads that the person
 // can open, or null when GitHub didn't answer. choices: after signing in, when the app isn't installed where they can
 // see it (none) or is on several accounts
-export type GitHubState = { available: boolean; install_url: string; authorize_url: string; connected: boolean; repos: string[] | null; choices?: { id: number; account: string }[] };
+export type GitHubState = { available: boolean; install_url: string; authorize_url: string; connected: boolean; repos: string[] | null; settings_url: string; choices?: { id: number; account: string }[] };
 
 export class ApiError extends Error {
   // the message for each wrong field of a form, by the field's name

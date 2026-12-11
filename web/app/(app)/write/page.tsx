@@ -230,8 +230,8 @@ export default function WritePage() {
   // the connection's repos, and the person's own link when it isn't one of them
   const repoChoices = links.length && mine.repo && !links.includes(mine.repo) ? [mine.repo, ...links] : links;
 
-  // the person's GitHub for this team: its sign-in, or the page of repos the app reads. The notes stay in this page's
-  // draft while they're on GitHub
+  // the person's GitHub for this team: GitHub's page where they choose an account and its repos, also the first time,
+  // so a repo they only review isn't connected for them. The notes stay in this page's draft while they're on GitHub
   function connectGitHub(page: string) {
     try {
       goToGitHub(page, { team: team!.id, authorize: github!.authorize_url, install: github!.install_url, api: `/teams/${team!.id}/github`, back: "/write" });
@@ -246,6 +246,13 @@ export default function WritePage() {
     } catch (e) {
       setToast({ text: (e as Error).message, bad: true });
     }
+  }
+
+  // GitHub's page of their installation opens in a new tab, where the account's owner uninstalls the app; ZeeNote
+  // forgets the connection at once. Opened first, in the click itself, so the browser doesn't block the tab
+  function removeGitHub(page: string) {
+    window.open(page, "_blank", "noopener,noreferrer");
+    void disconnectGitHub();
   }
 
   const field = (name: Field) => ({ id: `field-${name}`, "aria-invalid": Boolean(problems[name]), "aria-describedby": problems[name] ? `problem-${name}` : undefined });
@@ -713,13 +720,19 @@ export default function WritePage() {
                   {github.connected ? (
                     <>
                       {!links.length && <>{github.repos === null ? "GitHub didn't answer, so type the link for now." : "No repo connected yet."}<br /></>}
-                      {/* GitHub's page for the repos ZeeNote's app reads; it sends them back to /github, and on here */}
+                      {/* GitHub's page for the repos ZeeNote's app reads, as Connect GitHub; it sends them back to /github, and on here */}
                       <button type="button" className="link" onClick={() => connectGitHub(github.install_url)} disabled={writing}>Change repos</button>
                       {" · "}
                       <button type="button" className="link" onClick={disconnectGitHub} disabled={writing}>Disconnect</button>
+                      {github.settings_url && (
+                        <>
+                          {" · "}
+                          <button type="button" className="link" onClick={() => removeGitHub(github.settings_url)} disabled={writing} title="Disconnects, and opens GitHub, where the account's owner can uninstall ZeeNote's app">Remove</button>
+                        </>
+                      )}
                     </>
                   ) : (
-                    <><button type="button" className="link" onClick={() => connectGitHub(github.authorize_url)} disabled={writing}>Connect GitHub</button> to fill it in.</>
+                    <><button type="button" className="link" onClick={() => connectGitHub(github.install_url)} disabled={writing}>Connect GitHub</button> to fill it in.</>
                   )}
                 </span>
               )}

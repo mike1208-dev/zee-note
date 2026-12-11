@@ -8,10 +8,10 @@ import { BACK_TO, FRESH, PENDING, goToGitHub, type Pending } from "@/lib/github"
 import { PageHead } from "@/components/Shell";
 import { Spinner } from "@/components/Spinner";
 
-// GitHub sends the person here (the app's "Redirect URI") after they install ZeeNote's app, with the installation's ID
-// and a one-time code, or after they sign in, with the code alone. The API checks with GitHub that the installation is
-// theirs before the team is connected. After a change to an install that was already there, GitHub sends the ID
-// alone: the person then signs in for the code
+// GitHub sends the person here (the app's "Redirect URI") after they install ZeeNote's app or choose its repos, with
+// the installation's ID and a one-time code, or after they sign in, with the code alone. The API checks with GitHub
+// that the installation is theirs before the team is connected. After a change to an install that was already there,
+// GitHub sends the ID alone: the person then signs in for the code
 export default function GitHubPage() {
   return (
     <Suspense>
@@ -39,6 +39,10 @@ async function attempt(query: URLSearchParams): Promise<Outcome> {
     if (!pending || !installation) return { ok: true, text: "Your repo choice is saved on GitHub. Going back to Write report…", back: "/write" };
     goToGitHub(pending.authorize, { team: pending.team, authorize: pending.authorize, install: pending.install, api: pending.api, back: pending.back, installation });
     return null;
+  }
+  // an organization member who isn't an owner can only ask its owners for the app: nothing is installed yet
+  if (query.get("setup_action") === "request") {
+    return { ok: false, text: "Your request went to the organization's owners. Click Connect GitHub again once they approve it.", back: pending?.back ?? "/write" };
   }
   // only a connection started on this browser's Write report, so a link from someone else connects nothing
   // a code needs this tab's state back; GitHub's ID alone only leads on to signing in, which brings a new state

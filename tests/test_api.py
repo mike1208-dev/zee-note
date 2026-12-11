@@ -741,11 +741,12 @@ def test_failed_rules_are_hints_and_titles_reach_the_writer(client, monkeypatch)
 def test_each_person_connects_their_own_github(client, monkeypatch):
     illia, mike = sign_in(client, "illia"), sign_in(client, "mike")
     cova = team_id(client, mike, "Cova Team")
-    assert client.get(f"/api/teams/{cova}/github", headers=mike).json() == {"available": False, "install_url": "", "authorize_url": "", "connected": False, "repos": None}
+    assert client.get(f"/api/teams/{cova}/github", headers=mike).json() == {"available": False, "install_url": "", "authorize_url": "", "connected": False, "repos": None, "settings_url": ""}
     body = {"code": "abc", "installation_id": 7}
     assert client.post(f"/api/teams/{cova}/github", headers=mike, json=body).status_code == 503  # GitHub isn't set up
     monkeypatch.setattr(main.github, "configured", lambda: True)
     monkeypatch.setattr(main.github, "repos", lambda installation, fresh=False: {7: ["mike/app"], 9: ["acme/app", "acme/secret"]}[installation])
+    monkeypatch.setattr(main.github, "settings_page", lambda installation: f"https://github.com/settings/installations/{installation}")
     mine, acme = {"account": "mike"}, {"account": "acme"}
 
     def installations_seen(code, chosen=None):
@@ -762,7 +763,8 @@ def test_each_person_connects_their_own_github(client, monkeypatch):
     assert (two["connected"], two["choices"]) == (False, [{"id": 7, "account": "mike"}, {"id": 9, "account": "acme"}])
     assert client.post(f"/api/teams/{cova}/github", headers=mike, json={"code": "two", "installation_id": 9}).json()["repos"] == ["acme/app"]  # not one they can't open
     assert client.post(f"/api/teams/{cova}/github", headers=mike, json={"code": "abc"}).json()["repos"] == ["mike/app"]  # signed in: their one install
-    assert client.get(f"/api/teams/{cova}/github", headers=mike).json()["connected"]
+    mine_now = client.get(f"/api/teams/{cova}/github", headers=mike).json()
+    assert mine_now["connected"] and mine_now["settings_url"] == "https://github.com/settings/installations/7"  # to uninstall it there
     assert client.get(f"/api/teams/{cova}/github", headers=illia).json()["connected"] is False  # only Mike's
     assert client.get(f"/api/teams/{cova}/github", headers=sign_in(client, "paul")).status_code in (403, 404)  # another company's team
     assert client.delete(f"/api/teams/{cova}/github", headers=mike).json()["connected"] is False
