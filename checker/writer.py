@@ -582,6 +582,42 @@ def _list_question(question: str, items: list[str]) -> list[str]:
     return [f"{question} {'; '.join(dict.fromkeys(items))}"] if items else []
 
 
+def _github_checks(draft: Draft, github: Facts) -> list[str]:
+    """
+    What GitHub says against the notes, asked rather than changed: the notes may tell of yesterday, and GitHub of now.
+    Only what can't be both: a PR merged that GitHub says isn't, a plan for work GitHub says is finished, and a PR under
+    an issue it doesn't close.
+    """
+    def pr(ref: str):
+        found = github.get(_ref_number(ref))
+        return found if found and found.kind == "pr" else None
+
+    not_merged = [
+        f"{ref} (GitHub: {found.status})"
+        for item in draft.done
+        for ref, status in item.ref_statuses.items()
+        if status == "Merged" and (found := pr(ref)) and found.status not in ("Merged", "Closed")
+    ]
+    finished = []
+    for item in draft.plans:
+        issue = github.get(item.issue) if item.issue else None
+        if issue and issue.kind == "issue" and issue.status == "Done":
+            finished.append(f"issue-{item.issue}")
+        finished += [ref for ref in item.refs if (found := pr(ref)) and found.status == "Merged"]
+    elsewhere = [
+        f"{ref} (on GitHub it closes {', '.join(f'issue-{number}' for number in found.closes)})"
+        for item in [*draft.done, *draft.plans]
+        if item.issue
+        for ref in item.refs
+        if (found := pr(ref)) and found.closes and item.issue not in found.closes
+    ]
+    return [
+        *_list_question("Your notes say this PR is merged, but GitHub says it isn't. Which is right?", not_merged),
+        *_list_question("This is finished on GitHub already. Is it still a plan for today?", finished),
+        *_list_question("This PR is under another issue in your notes. Which issue is it for?", elsewhere),
+    ]
+
+
 def check_facts(
     draft: Draft,
     notes: str,
@@ -913,6 +949,7 @@ def check_facts(
     ask += _list_question("What is the status of the PR (for example Merged or In review)?", unclear_prs)
     # a number the repo doesn't have is likely a typo, such as PR 1170 for 1107
     ask += _list_question("This number isn't in the repo on GitHub. Is it right?", [f"#{number}" for number, found in sorted(github.items(), key=lambda pair: int(pair[0])) if found is None])
+    ask += _github_checks(draft, github)
 
     # The same numbers for two tasks with different statuses or projects are in two repos
     for number, kind in {(item.issue, "issue") for item in draft.done if item.issue}:

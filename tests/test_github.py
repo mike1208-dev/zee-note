@@ -61,6 +61,32 @@ def test_an_issue_closed_on_github_is_done():
     assert asked(draft, "What is the status (Done or In progress)?")  # an open issue says nothing about yesterday's work
 
 
+def test_a_pr_the_notes_call_merged_but_github_doesnt_is_asked_about():
+    answer = {"done": [{"task": "Fixed the booking date", "issue": "95", "refs": [{"ref": "PR #102", "status": "Merged"}]}], "plans": [{"task": "Write the tests"}]}
+    notes = "yesterday: issue 95 fixed the booking date, pr 102 merged\ntoday: write the tests\nno blockers"
+    draft = write(notes, answer, {"95": Found("issue", "Booking date", "Open"), "102": Found("pr", "Booking date", "Changes requested", ["95"])})
+    assert "Your notes say this PR is merged, but GitHub says it isn't. Which is right? PR #102 (GitHub: Changes requested)" in draft.questions
+    assert draft.done[0].ref_statuses == {"PR #102": "Merged"}  # asked, never changed
+    draft = write(notes, answer, {"95": Found("issue", "Booking date", "Done"), "102": Found("pr", "Booking date", "Merged", ["95"])})
+    assert not asked(draft, "Your notes say this PR is merged")
+
+
+def test_a_plan_github_says_is_finished_is_asked_about():
+    answer = {"done": [{"task": "Fixed the booking date", "issue": "95", "status": "Done"}], "plans": [{"task": "Add the email check", "issue": "96"}, {"task": "Write the tests", "issue": "97"}]}
+    notes = "yesterday: issue 95 fixed the booking date, done\ntoday: issue 96 add the email check, issue 97 write the tests\nno blockers"
+    facts = {"95": Found("issue", "Booking date", "Done"), "96": Found("issue", "Email check", "Done"), "97": Found("issue", "Tests", "Open")}
+    assert "This is finished on GitHub already. Is it still a plan for today? issue-96" in write(notes, answer, facts).questions
+
+
+def test_a_pr_under_an_issue_it_doesnt_close_is_asked_about():
+    answer = {"done": [{"task": "Fixed the booking date", "issue": "48", "refs": [{"ref": "PR #50", "status": "In review"}]}], "plans": [{"task": "Write the tests"}]}
+    notes = "yesterday: issue 48 fixed the booking date, pr 50 in review\ntoday: write the tests\nno blockers"
+    draft = write(notes, answer, {"48": Found("issue", "Booking date", "Open"), "50": Found("pr", "Edit like Slack", "In review", ["45"])})
+    assert "This PR is under another issue in your notes. Which issue is it for? PR #50 (on GitHub it closes issue-45)" in draft.questions
+    draft = write(notes, answer, {"48": Found("issue", "Booking date", "Open"), "50": Found("pr", "Booking date", "In review", ["48"])})
+    assert not asked(draft, "This PR is under another issue")
+
+
 def test_a_number_the_repo_doesnt_have_is_asked_about():
     answer = {"done": [{"task": "Reviewed the login change", "refs": [{"ref": "PR #1170", "status": "Approved"}]}], "plans": [{"task": "Write the tests"}]}
     notes = "yesterday: reviewed the login change, pr 1170 approved\ntoday: write the tests\nno blockers"
