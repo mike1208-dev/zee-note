@@ -792,3 +792,16 @@ def test_writing_looks_up_the_notes_numbers_on_github(client, no_ai, monkeypatch
     assert len(asked_for) == 1  # a repo they couldn't open when they connected
     client.post("/api/reports/write", headers=mike, json={**body, "repo": ""})
     assert len(asked_for) == 1  # no repo, nothing to look up
+
+
+def test_a_number_github_doesnt_have_is_a_notice_and_its_questions_list_their_items(client, monkeypatch):
+    mike = sign_in(client, "mike")
+    cova = team_id(client, mike, "Cova Team")
+    said = "#102 isn't in the repo on GitHub. If it's a typo, fix it in your notes and click Check notes again."
+    finished = "This is finished on GitHub already. Is it still a plan for today? issue-17; PR #16"
+    draft = Draft(done=[Task("Fixed the login page", status="Done")], plans=[Task("Write the tests")], no_blockers=True, questions=[said, finished])
+    monkeypatch.setattr(main, "extract", lambda notes, **_: draft)
+    body = {"team_id": cova, "notes": "yesterday: pr 102 fixed the login page\ntoday: write the tests\nno blockers", "day": DAY, "check_ai": False}
+    asks = {ask["ask"]: ask for ask in client.post("/api/reports/write", headers=mike, json=body).json()["asks"]}
+    assert asks[said]["notice"] and not asks[said]["hint"]  # said, with nothing to answer
+    assert asks["This is finished on GitHub already. Is it still a plan for today?"]["items"] == ["issue-17", "PR #16"]  # a choice for each

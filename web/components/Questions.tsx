@@ -14,7 +14,22 @@ const HINTS: Record<string, string> = {
   "Which issue is this PR for?": "The issue number, such as 125",
   "What exactly was done, or will be done?": "Such as: Add email notifications for new orders",
   "What is the title of:": "Such as: Fix the login redirect",
+  "This PR is under another issue in your notes. Which issue is it for?": "The issue number, such as 125",
+  "Is this right? It isn't clearly in your notes:": "What you really did. Tick Skip if it's right",
+  "Your notes say both that this is finished and that it isn't. Which is right?": "Done or In progress",
+  "Which task is this status for? It matches none in the report:": "The task or its issue, such as issue 95",
+  "Write this in English:": "The same words in English",
+  "This looks like older work, so it isn't in the report. Should it be?": "Yes to add it. Tick Skip if not",
+  "These plans are for later, so they aren't in the report. Should they be?": "Yes to add them. Tick Skip if not",
+  "These remarks were left out of the report:": "Anything to add? Tick Skip if not",
+  "This part of your notes may be missing in the report:": "How it should read in the report. Tick Skip if it's fine",
+  "A reader who isn't technical may not know:": "A short meaning, such as: QA = testing before release",
 };
+
+// The hint for a question without its own: "Which one is right?" questions name both sides, so the answer is one of them
+function hintOf(ask: string) {
+  return HINTS[ask] ?? (/Which one is right\?$/.test(ask) ? "The right one, as it should be in the report" : "Type your answer, or tick Skip");
+}
 
 // A status is picked, so it's always a word the checker knows
 const CHOICES: Record<string, string[]> = {
@@ -22,6 +37,8 @@ const CHOICES: Record<string, string[]> = {
   "What is the status of the PR (for example Merged or In review)?": ["Merged", "Approved", "In review", "Draft", "Open", "Closed"],
   "Is this a plan, or is it done already?": ["Done already", "A plan for today"],
   "Is this a blocker?": ["Yes", "No"],
+  "Your notes say this PR is merged, but GitHub says it isn't. Which is right?": ["Merged", "Not merged yet"],
+  "This is finished on GitHub already. Is it still a plan for today?": ["Still a plan for today", "Done already"],
 };
 
 // Their answers go to the API on their own (titles, done_statuses), and code gives each to its task: as lines of the
@@ -201,7 +218,7 @@ export function Questions({ asks, answers, onAnswer, skips, onSkip, open, disabl
                   <Select labelledBy={`ask-${key}`} value={off ? "" : answers[key] ?? ""} onChange={(value) => onAnswer(key, value)} disabled={disabled || off}
                     options={[{ value: "", label: "Choose…" }, ...CHOICES[ask.ask].map((choice) => ({ value: choice, label: choice }))]} />
                 ) : (
-                  <input id={`answer-${key}`} aria-labelledby={`ask-${key}`} value={off ? "" : answers[key] ?? ""} disabled={disabled || off} placeholder={off ? "Skipped" : HINTS[ask.ask]}
+                  <input id={`answer-${key}`} aria-labelledby={`ask-${key}`} value={off ? "" : answers[key] ?? ""} disabled={disabled || off} placeholder={off ? "Skipped" : hintOf(ask.ask)}
                     aria-invalid={Boolean(problem && shown)} aria-describedby={problem && shown ? `problem-${key}` : undefined}
                     onChange={(event) => onAnswer(key, event.target.value)}
                     onKeyDown={(event) => event.key === "Enter" && event.preventDefault()} /* Enter would check the notes again */ />

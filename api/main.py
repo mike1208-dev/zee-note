@@ -35,7 +35,7 @@ from checker.report import count, run_checks  # noqa: E402
 from checker.result import PASS, SKIP  # noqa: E402
 from checker.styles import Style, slugify  # noqa: E402
 from checker.validation import validate_style  # noqa: E402
-from checker.writer import GREETING, LONG_DAY_WARNING, UNUSED_RULES, Draft, Layout, Settings, Task, WriterError, extract, render, rules_for_layout, settings_questions, unknown_terms  # noqa: E402
+from checker.writer import GREETING, LONG_DAY_WARNING, NOT_IN_REPO, UNUSED_RULES, Draft, Layout, Settings, Task, WriterError, extract, render, rules_for_layout, settings_questions, unknown_terms  # noqa: E402
 
 REPO = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+")
 
@@ -436,7 +436,7 @@ def create_app(url: str = db.DATABASE_URL) -> FastAPI:
             # each item of a question, to answer on its own. A failed rule is a hint: there's nothing to answer. So are
             # the rules that couldn't be checked, which didn't fail: skipped, so the page says them apart. A notice is a
             # warning in the questions, such as a long day in the settings, with nothing to answer
-            "asks": [{**split_point(point), "hint": point not in questions, "skipped": point not in questions and bool(NOT_CHECKED.match(point)), "notice": bool(LONG_DAY_WARNING.match(point))} for point in points],
+            "asks": [{**split_point(point), "hint": point not in questions, "skipped": point not in questions and bool(NOT_CHECKED.match(point)), "notice": bool(LONG_DAY_WARNING.match(point) or NOT_IN_REPO.match(point))} for point in points],
             # with the reason and the text it's about, so the page can say what to fix
             "rules": [
                 {"id": result.rule_id, "title": result.title, "status": result.status, "message": result.message, "where": result.where}

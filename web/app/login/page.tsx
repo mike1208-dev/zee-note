@@ -66,14 +66,14 @@ export default function Login() {
           <label>
             Email
             <input id="login-email" type="email" value={email} onChange={(event) => { setEmail(event.target.value); setProblems({ ...problems, email: undefined }); }}
-              autoComplete="username" aria-invalid={Boolean(problems.email)} aria-describedby={problems.email ? "login-email-problem" : undefined} />
+              autoComplete="username" placeholder="you@company.com" aria-invalid={Boolean(problems.email)} aria-describedby={problems.email ? "login-email-problem" : undefined} />
             {problems.email && <span id="login-email-problem" className="field-problem">{problems.email}</span>}
           </label>
           <label>
             Password
             <span className="with-button">
               <input id="login-password" type={shown ? "text" : "password"} value={password} onChange={(event) => { setPassword(event.target.value); setProblems({ ...problems, password: undefined }); }}
-                autoComplete="current-password" aria-invalid={Boolean(problems.password)} aria-describedby={problems.password ? "login-password-problem" : undefined} />
+                autoComplete="current-password" placeholder="Your password" aria-invalid={Boolean(problems.password)} aria-describedby={problems.password ? "login-password-problem" : undefined} />
               <button type="button" className="btn ghost icon" onClick={() => setShown(!shown)} aria-label={shown ? "Hide password" : "Show password"} aria-pressed={shown} title={shown ? "Hide password" : "Show password"}>
                 <Icon name={shown ? "eyeOff" : "eye"} />
               </button>

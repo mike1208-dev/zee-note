@@ -42,6 +42,7 @@ def test_a_title_that_only_names_the_number_gets_githubs():
     assert [(item.label, item.task) for item in [*draft.done, *draft.plans]] == [
         ("FEAT", "Read PR and issue details from GitHub"), ("FEAT", "Edit the daily report like Slack"), ("", "Write the tests for the login page")]  # the person's own words stay
     assert write(notes, answer, None).done[0].task == "Worked on issue-48"  # without GitHub, as before
+    assert not asked(draft, "It isn't clearly in your notes")  # GitHub's title isn't in the notes, and needn't be
 
 
 def test_the_notes_status_stays_and_github_only_fills_a_missing_one():
@@ -109,11 +110,11 @@ def test_a_pr_under_an_issue_it_doesnt_close_is_asked_about():
     assert not asked(draft, "This PR is under another issue")
 
 
-def test_a_number_the_repo_doesnt_have_is_asked_about():
+def test_a_number_the_repo_doesnt_have_is_said():
     answer = {"done": [{"task": "Reviewed the login change", "refs": [{"ref": "PR #1170", "status": "Approved"}]}], "plans": [{"task": "Write the tests"}]}
     notes = "yesterday: reviewed the login change, pr 1170 approved\ntoday: write the tests\nno blockers"
     draft = write(notes, answer, {"1170": None})
-    assert "This number isn't in the repo on GitHub. Is it right? #1170" in draft.questions
+    assert "#1170 isn't in the repo on GitHub. If it's a typo, fix it in your notes and click Check notes again." in draft.questions
 
 
 @pytest.mark.parametrize(

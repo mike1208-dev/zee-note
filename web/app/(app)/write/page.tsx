@@ -619,7 +619,7 @@ export default function WritePage() {
                     </div>
                   ) : (
                     // locked while it's checked, so the result is about the text on screen
-                    <textarea className="markdown" rows={18} value={text} onChange={(event) => setText(event.target.value)} disabled={checking} aria-label="Daily report in Markdown" />
+                    <textarea className="markdown" rows={18} value={text} onChange={(event) => setText(event.target.value)} disabled={checking} aria-label="Daily report in Markdown" placeholder="Write or paste the daily report here" />
                   )}
                   {toFill && <p className="error" style={{ padding: "0 20px 14px" }}>Fill in the parts in [brackets] before you post it.</p>}
                   {showRules && (
@@ -681,7 +681,7 @@ export default function WritePage() {
                 {(["done", "plan"] as const).map((name, i) => (
                   <label key={name}>
                     <span>{i === 0 ? firstSection : "Today"} (hours)</span>
-                    <input {...field(name)} type="number" inputMode="decimal" min={0} max={24} step={0.5} value={hours[i]} disabled={writing}
+                    <input {...field(name)} type="number" inputMode="decimal" min={0} max={24} step={0.5} value={hours[i]} placeholder="e.g. 8" disabled={writing}
                       onChange={(event) => { setHours(i === 0 ? [event.target.value, hours[1]] : [hours[0], event.target.value]); clear(name); }} />
                     {problem(name)}
                   </label>
@@ -707,7 +707,7 @@ export default function WritePage() {
                 <span className="faint small">
                   {github.connected ? (
                     <>
-                      {!links.length ? (github.repos === null ? "GitHub didn't answer, so type the link for now. " : "Your GitHub connection reads no repo yet. ") : ""}
+                      {!links.length && <>{github.repos === null ? "GitHub didn't answer, so type the link for now." : "No repo connected yet."}<br /></>}
                       {/* GitHub's page for the repos ZeeNote's app reads; it sends them back to /github, and on here */}
                       <button type="button" className="link" onClick={() => connectGitHub(github.install_url)} disabled={writing}>Change repos</button>
                       {" · "}
@@ -722,7 +722,7 @@ export default function WritePage() {
             {usesGreeting && (
               <label>
                 <span>Greeting</span>
-                <textarea {...field("greeting")} rows={3} value={mine.greeting} onChange={(event) => { setMine({ ...mine, greeting: event.target.value }); clear("greeting"); }} disabled={writing} />
+                <textarea {...field("greeting")} rows={3} value={mine.greeting} onChange={(event) => { setMine({ ...mine, greeting: event.target.value }); clear("greeting"); }} placeholder="e.g. Good morning. Please confirm the daily report." disabled={writing} />
                 {problem("greeting")}
               </label>
             )}

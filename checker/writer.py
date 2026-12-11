@@ -863,7 +863,8 @@ def check_facts(
     if worded != notes:
         draft.notes = worded  # the saved notes keep the titles
     # still no title, or one that only names the number: GitHub's, the issue's first, then its PR's. Not kept with the
-    # notes, as the person didn't write it
+    # notes, as the person didn't write it, nor checked against them
+    from_github = set()
     for item in [item for item in tasks if not item.task or NUMBER_ONLY.match(item.task)]:
         found = [github.get(number) for number in [item.issue, *(_ref_number(ref, repo) for ref in item.refs)] if number]
         title = next((one.title for one in found if one and one.title), "")
@@ -872,6 +873,7 @@ def check_facts(
         if (tagged := re.fullmatch(r"\[(\w+)\]\s*(.+)", title)) and item.label.lower() in ("", tagged[1].lower()):
             item.label, title = item.label or tagged[1].upper(), tagged[2]  # "[FEAT] Read PR details": the label once, not twice
         item.task = title
+        from_github.add(title)
     ask += _list_question("What is the title of:", [f"issue-{item.issue}" if item.issue else item.refs[0] for item in tasks if not item.task])
     vague = [item.task for item in tasks if item.task and not item.issue and (VAGUE.search(item.task) or len(item.task.split()) <= 2 and not item.refs)]
     ask += _list_question("What exactly was done, or will be done?", vague)
@@ -959,8 +961,10 @@ def check_facts(
     ask += _list_question("Your notes say both that this is finished and that it isn't. Which is right?", list(dict.fromkeys(conflicts)))
     ask += _list_question("What is the status (Done or In progress)?", unclear)
     ask += _list_question("What is the status of the PR (for example Merged or In review)?", unclear_prs)
-    # a number the repo doesn't have is likely a typo, such as PR 1170 for 1107
-    ask += _list_question("This number isn't in the repo on GitHub. Is it right?", [f"#{number}" for number, found in sorted(github.items(), key=lambda pair: int(pair[0])) if found is None])
+    # a number the repo doesn't have is likely a typo, such as PR 1170 for 1107. Said, not asked: the notes are fixed
+    if missing := [f"#{number}" for number, found in sorted(github.items(), key=lambda pair: int(pair[0])) if found is None]:
+        names = ", ".join(missing[:-1]) + f" and {missing[-1]}" if len(missing) > 1 else missing[0]
+        ask.append(f"{names} {'aren' if len(missing) > 1 else 'isn'}'t in the repo on GitHub. If it's a typo, fix it in your notes and click Check notes again.")
     ask += _github_checks(draft, github, repo)
 
     # The same numbers for two tasks with different statuses or projects are in two repos
@@ -983,16 +987,16 @@ def check_facts(
     # An issue's title in the person's own words: the AI sometimes rewrites it, and breaks it ("Email sent when the password
     # is resets" for "send an email when the password is reset"). Its own wording is kept when the AI changed a word's form
     for item in tasks:
-        if item.issue and item.task and not _is_japanese(notes) and _changed_forms(item.task, worded) and (own := own_title(item.issue, notes)):
+        if item.issue and item.task and item.task not in from_github and not _is_japanese(notes) and _changed_forms(item.task, worded) and (own := own_title(item.issue, notes)):
             item.task = own
-    texts = [*(text for item in tasks for text in (item.task, item.purpose)), *draft.blockers, *draft.others, draft.overall]
+    texts = [*(text for item in tasks for text in (item.task, item.purpose) if text not in from_github), *draft.blockers, *draft.others, draft.overall]
     doubtful = []
     for line in filter(None, texts):
         if extra := _numbers(line) - _numbers(worded):
             ask.append(f"Check this number, which isn't in your notes ({', '.join(sorted(extra))}): {line}")
         elif not _is_japanese(notes) and _share(line, worded) < 0.5:
             doubtful.append(line)
-    doubtful += [item.task for item in draft.done if item.task not in doubtful and not _is_japanese(notes) and not _has_verb(item.task, worded)]
+    doubtful += [item.task for item in draft.done if item.task not in doubtful and item.task not in from_github and not _is_japanese(notes) and not _has_verb(item.task, worded)]
     ask += _list_question("Is this right? It isn't clearly in your notes:", doubtful)
     past = [item.task for item in draft.plans if id(item) not in placed and PAST.match(item.task) and not re.match(r"(?i)(?:need|proceed|feed|embed)", item.task)]
     if not DAY_WORD.search(notes):  # notes without yesterday or today: the AI's guess is asked about, unless the task says it
@@ -1101,6 +1105,7 @@ def _hours(hours: float) -> str:
 LONG_DAY = 12  # hours in a day above this are pointed out, as 23 is more likely a typo than a day's work
 # that point is a warning, with nothing to answer: the hours are changed in the settings
 LONG_DAY_WARNING = re.compile(r"Settings say .+, which is a long day\.")
+NOT_IN_REPO = re.compile(r"#\d+.* the repo on GitHub\. If it's a typo")
 
 
 def settings_questions(draft: Draft, settings: Settings) -> list[str]:
