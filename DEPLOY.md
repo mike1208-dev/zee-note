@@ -46,6 +46,31 @@ browser ──► Cloudflare Pages (web/out: the pages)
      can open there. **Change repos** opens GitHub's page again, **Disconnect** goes back to typing the link, and
      **Remove** opens GitHub's page of the install, where the account's owner can uninstall the app. Once it's
      uninstalled, the connections to it show as not connected, to connect again.
+6. **Alerts:** so a problem is seen before the team reports it.
+   - **Errors in the API → Sentry** (free plan): sentry.io → create a project, platform **FastAPI**. Copy its **DSN** to
+     `SENTRY_DSN` on Render and save. Each error then arrives with its stack trace, and Sentry emails the project's
+     members. Only the error's type, its stack trace and the address called are sent: never its message, notes, reports,
+     passwords, tokens or keys (`api/alerts.py`). Leave `SENTRY_DSN` empty on this computer.
+   - **Is the API up → UptimeRobot** (free plan): uptimerobot.com → **New monitor**, type **HTTP(s)**, URL
+     `https://<service>.onrender.com/api/health`, every **5 minutes**, alerts by email. It fails when the API doesn't
+     run or can't reach the database.
+
+## The Render plan
+
+The API stays on Render's **free** plan for now. The 5-minute check above keeps it awake, so nobody waits for it to
+start, and it reaches the database each time, so Supabase shouldn't pause for lack of use. Kept awake, it uses about 744 of
+the workspace's 750 free hours a month, so it must be the only free service there. Move to **Starter** (`plan: starter`
+in `render.yaml`, and on Render) when real teams use it every day: it has more memory and never stops.
+
+## When an alert comes
+
+- **UptimeRobot says the API is down:**
+  1. Open `https://<service>.onrender.com/api/health`. `{"ok": true}`: it was short and is over.
+  2. Render → the service → **Events** and **Logs**: a deploy that failed, or the service out of memory or free hours.
+     A failed deploy: fix it on a branch, or **Rollback** to the last one that worked.
+  3. Supabase → the project: **paused** → **Resume**. Its status page, for an outage on their side.
+- **Sentry shows a new error:** open it to see where it broke. Try the same thing on this computer, fix it on a branch with
+  a test, and mark the error **Resolved** once the fix is live. Sentry tells again if it comes back.
 
 ## Try it on this computer
 
@@ -68,7 +93,8 @@ says otherwise).
 - `NEXT_PUBLIC_API_URL` (where the web app finds the API) is read when the web app is built, not when it runs: after
   changing it, deploy the web app again.
 - A report's page is `/reports/view?id=42`: plain files have no page made in advance for each report.
-- Supabase's free plan pauses a project after about a week without use; resume it in its dashboard.
+- Supabase's free plan pauses a project after about a week without use. The health check of step 6 should prevent
+  it; if it pauses anyway, resume it in its dashboard.
 - GitHub: only titles, states, review results and closing issues are read, and only for the numbers in the notes. Code
   uses them to write the report, but the titles are then part of the report, and with AI checks on (the default) the
   report goes to the AI service to check its rules. So a private repo's PR and issue titles go there too, and a title

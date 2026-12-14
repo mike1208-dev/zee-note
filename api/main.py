@@ -27,7 +27,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 load_dotenv()  # GROQ_API_KEY and DATABASE_URL from .env, before the checker and api/db.py read them
 
-from api import db, github  # noqa: E402
+from api import alerts, db, github  # noqa: E402
 from checker import statuses  # noqa: E402
 from checker.markup import to_html, to_slack  # noqa: E402
 from checker.points import points_to_check, split_point, vague_asks  # noqa: E402
@@ -332,6 +332,9 @@ async def lifespan(app: FastAPI):
         raise RuntimeError(problem)
     yield
     app.state.pool.close()
+
+
+alerts.start()  # the API's errors to Sentry, when SENTRY_DSN is set: before the app, so its errors are caught
 
 
 def create_app(url: str = db.DATABASE_URL) -> FastAPI:
