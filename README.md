@@ -93,6 +93,7 @@ characters or more after `ZEENOTE_PASSWORD=`, without common words such as `pass
 start without one), and a different one for the ZeeNote admin
 after `ZEENOTE_ADMIN_PASSWORD=`. **Never commit `.env` or share a key.** The `GITHUB_APP_*` lines can stay empty: without
 them, Write report doesn't offer Connect GitHub. To set up the GitHub App, see [DEPLOY.md](DEPLOY.md), step 5.
+`SENTRY_DSN` stays empty on this computer (DEPLOY.md, step 6).
 
 Make an empty database (`psql` asks for the password you chose when installing PostgreSQL):
 
@@ -153,6 +154,7 @@ The team's ZeeNote runs on Supabase (database), Render (API) and Cloudflare (web
 | `checker/writer.py` | Asks the AI for the fields, checks them against the notes, asks about gaps, and writes the report |
 | `checker/statuses.py` | Finds which statuses and PR or issue numbers the notes support |
 | `api/github.py`, `checker/github.py` | The GitHub App: checks whose installation it is when a person connects, lists the repos they can open, and reads the titles and states of the PRs and issues in the notes (DEPLOY.md, step 5) |
+| `api/alerts.py` | Sends the API's errors to Sentry when `SENTRY_DSN` is set, without notes, reports or keys (DEPLOY.md, step 6) |
 | `checker/markup.py` | The report's Markdown as HTML (preview) and in Slack's format (copy) |
 | `checker/report.py`, `basic_checks.py`, `llm_checks.py`, `validation.py` | Runs the rules, by code and by AI, and checks rules before they're saved |
 | `checker/points.py` | The questions and failed rules a person still has to look at, each once |

@@ -17,5 +17,6 @@ psycopg-pool==3.2.6    # keeps its connections open
 pydantic==2.14.4       # checks what the API is sent (api/main.py uses it directly)
 regex==2024.11.6       # runs the teams' own patterns with a time limit
 cryptography==50.0.2   # signs the GitHub App's token (api/github.py)
+sentry-sdk==3.1.0      # sends the API's errors to Sentry, when SENTRY_DSN is set (api/alerts.py)
 
 pytest==9.2.0

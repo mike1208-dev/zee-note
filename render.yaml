@@ -5,7 +5,7 @@ services:
     name: zeenote-api
     runtime: python
     region: singapore # next to the Supabase database
-    plan: free # sleeps after 15 minutes without visits, which also resets the sign-in limit; starter is always on
+    plan: free # sleeps after 15 minutes without visits; the health check of DEPLOY.md step 6 keeps it awake ("The Render plan")
     branch: develop # the live app runs develop until the first release to main
     autoDeployTrigger: checksPass # only a push whose CI checks passed is deployed
     numInstances: 1 # the sign-in limit is kept in the API's memory
@@ -38,4 +38,7 @@ services:
       - key: GITHUB_APP_CLIENT_SECRET
         sync: false
       - key: GITHUB_APP_PRIVATE_KEY
+        sync: false
+      # Sentry (DEPLOY.md, step 6): the API's errors, without notes, reports or keys. Empty: nothing is sent
+      - key: SENTRY_DSN
         sync: false
