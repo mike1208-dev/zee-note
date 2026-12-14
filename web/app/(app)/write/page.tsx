@@ -91,6 +91,7 @@ export default function WritePage() {
   const [text, setText] = useState("");
   const [rendered, setRendered] = useState<Rendered | null>(null);
   const [tab, setTab] = useState<"preview" | "markdown">("preview");
+  const [renderFailed, setRenderFailed] = useState<string | null>(null); // the text whose drawing failed, until Try again
   const [showRules, setShowRules] = useState(false);
   const [toast, setToast] = useToast();
   const [problems, setProblems] = useState<Partial<Record<Field, string>>>({});
@@ -183,12 +184,12 @@ export default function WritePage() {
 
   // The preview follows the edits, a moment after typing stops
   useEffect(() => {
-    if (!written || rendered?.text === text) return;
+    if (!written || rendered?.text === text || renderFailed === text) return;
     const timer = setTimeout(() => {
-      api<{ html: string; slack: string }>("/render", { body: { text } }).then((data) => setRendered({ text, ...data })).catch(() => {});
+      api<{ html: string; slack: string }>("/render", { body: { text } }).then((data) => setRendered({ text, ...data })).catch(() => setRenderFailed(text));
     }, 400);
     return () => clearTimeout(timer);
-  }, [text, written, rendered]);
+  }, [text, written, rendered, renderFailed]);
 
   if (!team) return <main className="content"><p className="soft">You aren&apos;t in a team yet. Ask your company&apos;s owner to add you.</p></main>;
 
@@ -638,7 +639,7 @@ export default function WritePage() {
                           <span className="faint small">{new Date().toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}</span>
                         </div>
                         {/* typed in like Slack's message box; locked while it's checked, as the Markdown is */}
-                        <EditableReport html={rendered?.text === text ? rendered.html : null} onChange={setText} disabled={checking} />
+                        <EditableReport html={rendered?.text === text ? rendered.html : null} onChange={setText} disabled={checking} failed={renderFailed === text} onRetry={() => setRenderFailed(null)} />
                       </div>
                     </div>
                   ) : (
