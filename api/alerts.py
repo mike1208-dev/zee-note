@@ -3,17 +3,19 @@ Errors in the API go to Sentry when SENTRY_DSN is set (DEPLOY.md, step 6), so th
 reports it. Only what fixing it needs is sent: the error's type, its stack trace (the code around each line) and which
 address was called. Never the notes, reports, passwords, sign-in tokens or keys: no error messages, as one can quote the
 notes, no request bodies, no headers but a few plain ones, no query strings, no cookies, no variables' values, no log
-lines, and no user.
+lines, and no user: an email in the address is cut out too.
 
 Without SENTRY_DSN, as on this computer and in the tests, nothing is sent and Sentry isn't even loaded.
 """
 
 import logging
 import os
+import re
 
 log = logging.getLogger("uvicorn.error")
 
 KEPT_HEADERS = {"user-agent", "content-type", "origin"}  # the rest can carry a sign-in token
+EMAIL_IN_PATH = re.compile(r"[^/?#]*(@|%40)[^/?#]*")  # /api/teams/3/people/<email>: who it was
 
 
 def scrub(event: dict, hint: dict | None = None) -> dict:
@@ -26,11 +28,15 @@ def scrub(event: dict, hint: dict | None = None) -> dict:
             request.pop(name, None)
         headers = request.get("headers") or {}
         request["headers"] = {key: value for key, value in headers.items() if key.lower() in KEPT_HEADERS} if isinstance(headers, dict) else {}
+        if isinstance(request.get("url"), str):
+            request["url"] = EMAIL_IN_PATH.sub("[email]", request["url"])
     for name in ("user", "breadcrumbs", "extra", "logentry", "message"):
         event.pop(name, None)
     for error in (event.get("exception") or {}).get("values") or []:
         error.pop("value", None)  # "broke on <notes>": the type and the line say where, without it
-        for frame in (error.get("stacktrace") or {}).get("frames") or []:
+    # the error's stack trace, and the other threads' Sentry can add
+    for part in ((event.get("exception") or {}).get("values") or []) + ((event.get("threads") or {}).get("values") or []):
+        for frame in (part.get("stacktrace") or {}).get("frames") or []:
             frame.pop("vars", None)
     return event
 
@@ -63,6 +69,7 @@ def start() -> bool:
         traces_sample_rate=0,  # errors only: no timing of every request, which the free plan limits
         before_send=scrub,
         before_breadcrumb=lambda crumb, hint: None,  # log lines and calls before the error: none kept
+        before_send_log=lambda record, hint: None,  # Sentry sends every log line by itself (who signed in, accounts): none
     )
     log.info("Errors are sent to Sentry")
     return True

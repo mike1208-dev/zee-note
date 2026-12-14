@@ -1,4 +1,9 @@
+import os
+
 import pytest
+
+# Sentry is off in the tests, whatever .env says: set before api.main is imported, its load_dotenv() keeps it
+os.environ["SENTRY_DSN"] = ""
 
 
 @pytest.fixture(autouse=True)
