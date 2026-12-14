@@ -50,16 +50,22 @@ def _lines(markdown: str):
 
 
 def to_html(markdown: str) -> str:
-    html, depth, in_text = "", 0, False
+    """
+    A part after an empty line has data-gap, which shows nothing: the page's editor gives the empty line back, as it
+    keeps a line's space in Slack (web/lib/editing.ts).
+    """
+    html, depth, in_text, gap = "", 0, False, False
     for line, level in _lines(markdown):
         # a line that isn't an item ends the list, and an item one level up ends the items inside it
         is_text = not level and bool(line)
         html += "</p>" if in_text and not is_text else ""
         html += "</li></ul>" * max(depth - level, 0)
+        mark = ' data-gap=""' if gap and html else ""
         if level:
-            html += ("<ul>" if level > depth else "</li>") + f"<li>{_inline(line)}"
+            html += (f"<ul{mark}>" if level > depth else "</li>") + f"<li>{_inline(line)}"
         elif is_text:
-            html += ("<br>" if in_text else "<p>") + _inline(line)
+            html += ("<br>" if in_text else f"<p{mark}>") + _inline(line)
+        gap = not line or (gap and not is_text and not level)
         depth, in_text = level, is_text
     return html + ("</p>" if in_text else "") + "</li></ul>" * depth
 

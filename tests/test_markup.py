@@ -17,11 +17,11 @@ Hello
 
 - Notes""")
     assert html == (
-        "<p>@Sam<br>Hello</p><p>📅 <strong>[Wednesday]</strong></p>"
-        "<ul><li>🎯 <strong>Today</strong> (7 hours)<ul><li>issue-1 ― [FIX] Dates<ul>"
+        "<p>@Sam<br>Hello</p><p data-gap=\"\">📅 <strong>[Wednesday]</strong></p>"
+        '<ul data-gap=""><li>🎯 <strong>Today</strong> (7 hours)<ul><li>issue-1 ― [FIX] Dates<ul>'
         '<li><a href="https://x.test/pull/2" target="_blank" rel="noopener">PR #2</a> ― Merged</li></ul></li>'
         '<li>See <a href="https://x.test/a?b=1&amp;c=2" target="_blank" rel="noopener">https://x.test/a?b=1&amp;c=2</a>.</li></ul></li></ul>'
-        "<ul><li>Notes</li></ul>"
+        '<ul data-gap=""><li>Notes</li></ul>'
     )
 
 
@@ -58,5 +58,5 @@ def test_other_characters_stay_as_they_are():
 def test_uneven_lists_are_closed():
     for markdown in ("      - deep\n- flat\n  - in\ntext", "- a\n\n\n- b\n    - too deep", "", "\n", "-", "**", "****"):
         html = to_html(markdown)
-        assert all(html.count(f"<{tag}>") == html.count(f"</{tag}>") for tag in ("ul", "li", "p", "strong"))
+        assert all(len(re.findall(rf"<{tag}[ >]", html)) == html.count(f"</{tag}>") for tag in ("ul", "li", "p", "strong"))
 
